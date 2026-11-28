@@ -85,6 +85,7 @@ def ok_qa(name="Light_EY_UMa_001.fit"):
         "plane_n_used": 18, "plane_n_clipped": 2, "plane_rms": 0.11,
         "plane_dx_center": -0.02, "plane_dy_center": 0.03, "plane_dx_slope_x": 1e-4,
         "plane_dx_slope_y": -2e-4, "plane_dy_slope_x": 3e-5, "plane_dy_slope_y": 0.0,
+        "n_core_replaced": 2,
     }
 
 

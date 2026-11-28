@@ -194,7 +194,27 @@ bandaid CLI now behaves the same way over a folder, which is what bandaid
 photometry is unchanged; native e29ed5c is byte-identical to native
 66b4e03 and 98183ca on the 155 LS Psc frames, and the browser agrees with
 native as before (numbers in PROGRESS).
-The pin is now 9baaf7c (2026-11-05, bandaid PR #186, after PR #157 and
+The pin is now 1cf212a (2026-11-28, bandaid PR #196, 38 commits past
+9baaf7c). It brings bandaid PR #183: the Seestar50 profile names the
+`seestar_core_replaced` star flagger, which runs by default
+(`PhotometryConfig.instrument_star_flags`) and drops a star from every
+filter's list on a frame where the camera overwrote the star's core pixel
+with the mean of its neighbours, costing about 20 % of the flux in that
+Bayer plane. `FrameResult.schema_version` is 2 and the QA record gains
+`n_core_replaced` (the stars dropped on that frame), which the tester
+reports carry as a new row column and the review page tallies. The flag has
+two parts in bandaid, an exact test on each frame and a static map of
+always-overwritten pixels built from the first 20 raw frames of a batch.
+`make_bandaid_processor` preps from one frame and passes no `state_frames`,
+so the dashboard runs the exact test only; the map waits on bandaid #184.
+On the 155 LS Psc frames the exact test drops 16 of 15182 L4 rows (the map
+would drop 9 more), the surviving rows are identical to a flag-off run, a
+flag-off run is byte-identical to 9baaf7c, and the browser drops the same
+16 rows as a native exact-only run (numbers in PROGRESS). The other changes
+since 9baaf7c (`gaia_mag_limit` and `max_plane_rms_pix` moved into the
+instrument profile, local-time header handling) do not reach the dashboard:
+it uses the default config and the Seestar stamps UTC.
+Before that the pin was 9baaf7c (2026-11-05, bandaid PR #186, after PR #157 and
 PR #180). bandaid requires photutils >= 3.1.1: 3.1 is the first photutils
 with the compiled sigma-clipped `ApertureStats` that bandaid #103 and PR
 #156 wanted (bandaid expected about 26 % less time per frame natively

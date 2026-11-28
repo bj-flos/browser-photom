@@ -2328,3 +2328,68 @@ e29ed5c the browser shows exactly what native 9baaf7c shows (the numpy-2
 float32-exact x/y, the extra TG row in -004601, tot_count up to 8.8e-3), so
 the browser and native sides moved together. Playwright driver and compare
 outputs in this session's scratchpad browser-9baaf7c/.
+
+# bandaid pin moved to 1cf212a (2026-11-28)
+
+The runs below were made with only the pin changed (`fetch-bandaid` at
+1cf212a on branch `bump/bandaid-core-replaced`); the report-column changes
+that complete the bump are listed at the end. 1cf212a is
+bandaid main (merge of PR #196), 38 commits past 9baaf7c, and includes
+PR #183 (`seestar_core_replaced` star flagger, on by default through the
+Seestar50 profile; `FrameResult.schema_version` 2; QA column
+`n_core_replaced`). The dashboard preps from one frame and passes no
+`state_frames`, so the browser gets the exact per-frame test only, not the
+static replacement map (bandaid #184 is still open).
+
+Host tests at this pin: `pixi run test` 612 passed, 1 failed
+(`test_qa_columns_match_the_pinned_bandaid`: `QA_COLUMNS` in
+`content/feedback_report.py` and `feedback/report.schema.json` lack
+`n_core_replaced`, so tester reports silently drop it). `pixi run test-js`
+was not rerun (no JS change).
+
+Native, 155 LS Psc frames, scratch pixi env as on 2026-11-05 (python 3.13,
+numpy 2.5.4, astropy 7.2.0, scipy 1.18.1, photutils 3.1.1, twirl 0.6.0,
+eloy a056c91, `BANDAID_BALLET_BACKEND=numpy`, bandaid CLI):
+
+- Control, 9baaf7c: 155/155 `.star` files byte-identical to
+  `~/Downloads/ls_psc_reference_star_9baaf7c/`.
+- 1cf212a with `--no-instrument-flags`: 155/155 byte-identical to the same
+  reference. Nothing else in the 38 commits changes LS Psc output.
+- 1cf212a, flag on, static map (CLI default; map of 3087 pixels): 25 star
+  rows dropped per filter (0.16 % of L4's 15182; 16 distinct stars, 20 of
+  155 frames). Every surviving row is identical to the flag-off run.
+- 1cf212a, flag on, exact test only (`_load_state_frames` patched to return
+  nothing, which is what the dashboard does): 16 rows dropped per filter
+  (0.11 % of L4; 10 distinct stars, 13 frames). The map accounts for the
+  other 9.
+- No star is dropped often: the worst is 4 of its 155 frames.
+- Wall time 51 to 53 s against 65 s for the 9baaf7c control run just
+  before (one run each, same machine).
+
+Browser (dist-dash built from 58ed042 plus the pin change, feedback URL
+unset, headless system Chrome driven by Playwright): 155/155 photometered,
+0 skipped, median 0.6 s/frame, 184 s from drop to done (CDS refused at
+once, IDIA hung about 60 s, CfA answered). Against the native exact-only
+run: row counts identical in all four filters with no one-sided rows, so
+the same 16 rows are dropped; max |dx|, |dy| 1.2e-4 px; fwhm max 2.2e-5
+relative; tot_count max 6.1e-3 (TG -045725); count_err max 1.1e-2 (TB
+-041108). These are the same figures as at 9baaf7c (issue #8 round-off).
+
+Kept in `~/Downloads`: `ls_psc_reference_star_1cf212a_exact_only/`,
+`ls_psc_reference_star_1cf212a_with_map/`, the browser zip
+(`...bandaid-1cf212a.browser-photom-58ed042-dirty.zip`),
+`ls_psc_drive_dashboard.mjs` (the Playwright driver),
+`ls_psc_flag_drop_counts.py`, `ls_psc_native_runs_1cf212a.sh` and
+`ls_psc_native_env_pixi.toml`.
+
+Made into the pin bump the same day: `n_core_replaced` added to
+`feedback_report.QA_COLUMNS` (a count column), to `qa_row` in
+`feedback/report.schema.json` and to the review page's statistics table
+(`scripts/feedback_summary.py`); the pin comment in `pixi.toml` and the pin
+named in `docs/development.md`, `docs/notebooks.md` and `docs/dashboard.md`
+updated. `pixi run test` 613 passed, `pixi run test-js` 105 passed, worker
+tests 81 passed. The worker imports the schema and refuses unknown row
+keys, so the deployed worker rejects chunks from this build until it is
+redeployed: deploy the worker from this branch before merging. Still open
+in issue #30: the static map for the browser, and what the log panel says
+about it.

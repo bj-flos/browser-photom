@@ -53,6 +53,7 @@ STAT_COLUMNS = CHART_COLUMNS + (
     ("wcs_pixscale", "Plate scale", "arcsec/px", 3),
     ("n_edge_dropped", "Edge stars dropped", "", 0),
     ("n_centroid_drift", "Centroid drifts", "", 0),
+    ("n_core_replaced", "Stars dropped: core pixel replaced", "", 0),
 )
 
 # Chart geometry (CSS pixels). Charts scale with the page width via viewBox.
