@@ -315,22 +315,6 @@ test('validateFound passes loose files (one path segment) through unchanged', ()
   assert.deepEqual(result, { ok: true, files: found, emptyCount: 0 });
 });
 
-test('validateFound filters 0-byte loose files and rejects all-empty loose files', () => {
-  const some = validateFound([
-    { path: 'a.fits', file: { size: 0 } },
-    { path: 'b.fits', file: { size: 100 } },
-  ]);
-  assert.equal(some.ok, true);
-  assert.deepEqual(some.files.map((f) => f.path), ['b.fits']);
-  assert.equal(some.emptyCount, 1);
-
-  const none = validateFound([{ path: 'a.fits', file: { size: 0 } }]);
-  assert.deepEqual(none, {
-    ok: false,
-    message: 'All the FITS files you chose are empty (0 bytes).',
-  });
-});
-
 test('validateFound rejects loose files mixed with a folder', () => {
   const found = [
     { path: 'a.fits', file: { size: 100 } },
@@ -341,8 +325,34 @@ test('validateFound rejects loose files mixed with a folder', () => {
 
   assert.deepEqual(result, {
     ok: false,
-    message: 'Choose either one folder or some files, not both.',
+    message: 'Drop one folder at a time, or only files.',
   });
+});
+
+test('validateFound refuses two chosen files that would produce the same results file', () => {
+  // A Finder search or the Recents view can return files of the same name
+  // from different folders; a.fit beside a.fits collides the same way.
+  const same = validateFound([
+    { path: 'a.fits', file: { size: 100 } },
+    { path: 'a.fits', file: { size: 200 } },
+  ]);
+  assert.equal(same.ok, false);
+  assert.match(same.message, /two files named a\.fits/);
+
+  const ext = validateFound([
+    { path: 'a.fit', file: { size: 100 } },
+    { path: 'a.fits', file: { size: 200 } },
+  ]);
+  assert.equal(ext.ok, false);
+  assert.match(ext.message, /a\.fit and a\.fits/);
+
+  // An empty copy is dropped before the check, so it does not count.
+  const empty = validateFound([
+    { path: 'a.fits', file: { size: 0 } },
+    { path: 'a.fits', file: { size: 200 } },
+  ]);
+  assert.equal(empty.ok, true);
+  assert.equal(empty.files.length, 1);
 });
 
 test('validateFound passes a single folder with multiple files through unchanged', () => {

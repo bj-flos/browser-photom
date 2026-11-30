@@ -53,7 +53,9 @@ nested in subfolders — or drop some FITS files themselves. The
 keyboard-accessible "…or choose a folder" and "…or choose files" buttons
 next to the drop zone do the same. One drop is either a folder or files,
 not both; a nested export has to be dropped one leaf folder at a time.
-Files without a folder go into a run named `run`. `results/` accumulates
+Files without a folder go into a run named `run` (`run (1)` and so on
+for later drops). Two chosen files with the same name are refused, since
+their results would overwrite each other. `results/` accumulates
 `.star` files across every drop in one browser session, so the download button always bundles
 everything so far, but it's cleared automatically on the very first drop
 after a fresh page load, so a new session never inherits a previous one's

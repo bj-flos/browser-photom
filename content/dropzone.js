@@ -29,6 +29,18 @@ function basename(path) {
   return idx === -1 ? path : path.slice(idx + 1);
 }
 
+// The folder a path sits in. Loose files count as having an empty
+// top-level folder, which the kernel treats as no folder at all.
+function topFolder(path) {
+  return path.includes('/') ? path.split('/')[0] : '';
+}
+
+// The file name without its last extension, as the kernel's Path.stem
+// gives it: each frame's results are saved as <stem>.star.
+function stem(name) {
+  return name.replace(/\.[^.]*$/, '');
+}
+
 /**
  * Sort comparator for { path, ... } entries, by path. Used to give both
  * upload sources (drag-and-drop's collectEntries and the folder-picker
@@ -121,8 +133,10 @@ export function sliceChunks(size, chunkBytes) {
  */
 export function validateFound(found) {
   // Two accepted shapes. Loose files ("file.fits", one path segment) come
-  // from the file picker or from dragging files in; they were all chosen
-  // from one place, so no two can share a basename. A "simple folder" has
+  // from the file picker or from dragging files in. They can come from
+  // several folders at once (a Finder search, or the Recents view in the
+  // file dialog), so two of them can share a name; that is checked below,
+  // after the empty files are dropped. A "simple folder" has
   // every FITS file exactly one level below the dropped/picked folder root
   // ("FolderName/file.fits"). Files with matching basenames in two
   // different subfolders would otherwise silently overwrite each other's
@@ -142,24 +156,11 @@ export function validateFound(found) {
     }
   }
 
-  const loose = found.filter(({ path }) => !path.includes('/'));
-  if (loose.length > 0 && loose.length < found.length) {
-    return {
-      ok: false,
-      message: 'Choose either one folder or some files, not both.',
-    };
-  }
-
-  // A folder's files must all share one top-level folder. The drag-drop
-  // handler already blocks dropping two folders at once (see entries.length
-  // > 1 upstream), but the folder-picker <input> has no equivalent
-  // chokepoint -- the OS picker hands back whatever the user selected, from
-  // wherever, with no single "drop event" for this module to intercept first.
-  if (found.length > 0 && loose.length === 0) {
-    const folder = found[0].path.split('/')[0];
-    if (found.some(({ path }) => path.split('/')[0] !== folder)) {
-      return { ok: false, message: 'Drop one folder at a time.' };
-    }
+  // One folder, or only loose files: never a mix, never two folders. The
+  // drop handler refuses those before walking anything, but the pickers
+  // have no such chokepoint, so the rule is enforced here for all sources.
+  if (found.some(({ path }) => topFolder(path) !== topFolder(found[0].path))) {
+    return { ok: false, message: 'Drop one folder at a time, or only files.' };
   }
 
   // A 0-byte .fits is never a processable frame. Filter it out client-side
@@ -171,6 +172,25 @@ export function validateFound(found) {
 
   if (found.length > 0 && files.length === 0) {
     return { ok: false, message: 'All the FITS files you chose are empty (0 bytes).' };
+  }
+
+  // Two files with the same name (or a.fit beside a.fits) would save their
+  // results to the same <stem>.star. The kernel refuses such a run too, but
+  // only after the confirmation dialog; saying so here is sooner and names
+  // the file plainly.
+  const seen = new Map();
+  for (const { path } of files) {
+    const name = basename(path);
+    const key = stem(name);
+    if (seen.has(key)) {
+      const other = seen.get(key);
+      const which = other === name ? `two files named ${name}` : `${other} and ${name}`;
+      return {
+        ok: false,
+        message: `You chose ${which}; their results would overwrite each other. Leave one out.`,
+      };
+    }
+    seen.set(key, name);
   }
 
   return { ok: true, files, emptyCount };
@@ -1424,9 +1444,9 @@ function renderDropZone({ model, el, signal }) {
     model.send({
       type: 'manifest',
       // validateFound has already enforced either a single shared top-level
-      // folder or all loose files. Loose files have no folder to send, and
+      // folder or all loose files. Loose files send an empty folder, and
       // the kernel names that run "run".
-      folder: files[0].path.includes('/') ? files[0].path.split('/')[0] : undefined,
+      folder: topFolder(files[0].path),
       files: files.map((f) => ({ name: basename(f.path), size: f.file.size })),
     });
     // The run is live from here (not from `uploading`, which also covers
@@ -1615,31 +1635,19 @@ function renderDropZone({ model, el, signal }) {
         .filter(Boolean);
 
       // Nothing usable was dropped (dragged text/image, or every
-      // webkitGetAsEntry() came back null). Must be checked before the
-      // loose-file check below: [].every(...) is vacuously true, so without
-      // this an empty drop would get the misleading "loose files" message.
+      // webkitGetAsEntry() came back null): say so here, before the
+      // folder/file checks below.
       if (entries.length === 0) {
         setStatus('Nothing usable was dropped — drag a folder or some FITS files.');
         return;
       }
 
-      // Either loose files (all from one place, so their basenames are
-      // unique) or a single folder -- never a mix. A folder dropped together
-      // with a stray extra file is refused rather than uploaded as a silent
-      // partial run; validateFound would refuse it too, but only after
-      // walking the whole folder.
-      const dirCount = entries.filter((entry) => entry.isDirectory).length;
-      if (dirCount > 0 && dirCount < entries.length) {
-        setStatus('Choose either one folder or some files, not both.');
-        return;
-      }
-
-      // Two or more folders dropped together: a file in one folder could
-      // share a basename with a file in the other, and the kernel flattens
-      // everything to basenames -- so one would silently clobber the other's
-      // results. One folder at a time sidesteps that entirely.
-      if (dirCount > 1) {
-        setStatus('Drop one folder at a time.');
+      // One folder, or any number of loose files. Two folders could each
+      // hold a file of the same name, whose results would overwrite each
+      // other. Refused here, before the folder is walked; validateFound
+      // would refuse it too, but only after reading every file.
+      if (entries.length > 1 && entries.some((entry) => entry.isDirectory)) {
+        setStatus('Drop one folder at a time, or only files.');
         return;
       }
 
