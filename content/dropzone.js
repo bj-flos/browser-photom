@@ -62,7 +62,7 @@ export function byPath(a, b) {
  */
 export function manifestFolder(files) {
   if (files.length === 0) return undefined;
-  return topFolder(files[0].path) || files[0].path.replace(/\.(fits|fit|fts)$/i, '');
+  return topFolder(files[0].path) || stem(files[0].path);
 }
 
 /**
