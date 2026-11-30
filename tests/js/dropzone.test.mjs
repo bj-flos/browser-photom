@@ -153,6 +153,18 @@ test('collectEntries filters out non-FITS files but still recurses into non-FITS
   assert.deepEqual(paths, ['data/keeper.fits', 'data/misc/nested.fit']);
 });
 
+test('collectEntries gives dropped loose files bare one-segment paths', async () => {
+  // Files dragged in on their own sit at the drop root, fullPath "/b.fits".
+  const b = fakeFile('b.fits', '/b.fits', 100);
+  const a = fakeFile('a.fit', '/a.fit', 100);
+  const notes = fakeFile('notes.txt', '/notes.txt', 100);
+
+  const found = await collectEntries([b, notes, a]);
+
+  assert.deepEqual(found.map((f) => f.path), ['a.fit', 'b.fits']);
+  assert.equal(validateFound(found).ok, true);
+});
+
 test('collectEntries sorts the result by path regardless of traversal order', async () => {
   const z = fakeFile('z.fits', '/root/z.fits');
   const a = fakeFile('a.fits', '/root/a.fits');
@@ -287,8 +299,60 @@ test('validateFound rejects a folder where every FITS file is 0 bytes', () => {
 
   assert.deepEqual(result, {
     ok: false,
-    message: 'All FITS files in that folder are empty (0 bytes).',
+    message: 'All the FITS files you chose are empty (0 bytes).',
   });
+});
+
+test('validateFound passes loose files (one path segment) through unchanged', () => {
+  // The files picker and a drag of loose files both give bare names.
+  const found = [
+    { path: 'a.fits', file: { size: 100 } },
+    { path: 'b.fit', file: { size: 200 } },
+  ];
+
+  const result = validateFound(found);
+
+  assert.deepEqual(result, { ok: true, files: found, emptyCount: 0 });
+});
+
+test('validateFound rejects loose files mixed with a folder', () => {
+  const found = [
+    { path: 'a.fits', file: { size: 100 } },
+    { path: 'roll/b.fits', file: { size: 200 } },
+  ];
+
+  const result = validateFound(found);
+
+  assert.deepEqual(result, {
+    ok: false,
+    message: 'Drop one folder at a time, or only files.',
+  });
+});
+
+test('validateFound refuses two chosen files that would produce the same results file', () => {
+  // A Finder search or the Recents view can return files of the same name
+  // from different folders; a.fit beside a.fits collides the same way.
+  const same = validateFound([
+    { path: 'a.fits', file: { size: 100 } },
+    { path: 'a.fits', file: { size: 200 } },
+  ]);
+  assert.equal(same.ok, false);
+  assert.match(same.message, /two files named a\.fits/);
+
+  const ext = validateFound([
+    { path: 'a.fit', file: { size: 100 } },
+    { path: 'a.fits', file: { size: 200 } },
+  ]);
+  assert.equal(ext.ok, false);
+  assert.match(ext.message, /a\.fit and a\.fits/);
+
+  // An empty copy is dropped before the check, so it does not count.
+  const empty = validateFound([
+    { path: 'a.fits', file: { size: 0 } },
+    { path: 'a.fits', file: { size: 200 } },
+  ]);
+  assert.equal(empty.ok, true);
+  assert.equal(empty.files.length, 1);
 });
 
 test('validateFound passes a single folder with multiple files through unchanged', () => {
