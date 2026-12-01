@@ -10,6 +10,7 @@ bandaid's warnings to the dashboard log, and the batch-prep retry policy.
 import logging
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -54,6 +55,8 @@ class Clock:
 
 class Table(list):
     meta = {"fwhm": 3.0}
+    # Set by the stub's reflag_stars: the list's flags are in this table.
+    flagged = False
 
 
 class FakeBandaid(types.ModuleType):
@@ -74,29 +77,59 @@ class FakeBandaid(types.ModuleType):
         # once they run out, prep succeeds instantly.
         self.prep_outcomes = []
         self.clock = None
+        # Keyword arguments each prep attempt got beyond the usual three.
+        self.prep_options = []
+        # Incremental star flags: the stub's list is "built" once this many
+        # frames have been through process_frame (bandaid's is 20), or at
+        # finish_star_flags with at least `finish_at`.
+        self.build_at = 3
+        self.finish_at = 2
+        self.built = False
+        self.finished = False
+        self.writes = []
+        self.write_error = None
 
     def PhotometryConfig(self):  # noqa: N802 - mirrors bandaid's class name
         return object()
 
-    def prepare_batch(self, path, *, cnn, config, user_specific_metadata):
+    def prepare_batch(self, path, *, cnn, config, user_specific_metadata, **options):
         self.prep_calls.append(path)
         self.prep_metadata.append(user_specific_metadata)
+        self.prep_options.append(options)
         if self.prep_outcomes:
             exc, took = self.prep_outcomes.pop(0)
             self.clock.now += took
             raise exc
-        return types.SimpleNamespace(photometry_coords=[1, 2, 3])
+        return types.SimpleNamespace(photometry_coords=[1, 2, 3], forced_targets=None)
 
     def process_frame(self, path, prep, *, user_specific_metadata, label, fail_fast):
         self.frame_calls.append(label)
         return types.SimpleNamespace(
             ok=True, qa={"file": label, "status": "ok"}, schema_version=1,
             by_filter={"L4": Table([1, 2])}, error=None, reason_type=None,
-            pointing_offset=0.0,
+            pointing_offset=0.0, file=label,
         )
 
     def write_starlist_set(self, by_filter, dest):
-        pass
+        if self.write_error is not None and by_filter["L4"].flagged:
+            raise self.write_error
+        self.writes.append((str(dest), by_filter["L4"].flagged))
+
+    def reflag_stars(self, by_filter, prep):
+        if len(self.frame_calls) >= self.build_at:
+            self.built = True
+        if not self.built:
+            return False
+        by_filter["L4"].flagged = True
+        return True
+
+    def finish_star_flags(self, prep):
+        self.finished = True
+        if len(self.frame_calls) >= self.finish_at:
+            self.built = True
+
+    def qa_record_ok(self, file, by_filter, *, forced_targets=None, pointing_offset=None):
+        return {"file": file, "status": "ok", "n_core_replaced": 5}
 
     def qa_record_skipped(self, name, exc, *, pointing_offset=None):
         return {"file": name, "status": "skipped"}
@@ -516,3 +549,140 @@ def test_reset_clears_the_cooldown(build, fake):
     proc("c.fit", "c.fit")
     assert fake.prep_calls == ["a.fit", "b.fit", "c.fit"]
     assert lines[-1] == cooldown_line(GAIA_RETRY_FIRST_S)
+
+
+# -- incremental star flags (bandaid PR #199) ---------------------------------
+
+
+def test_star_flags_off_by_default_keeps_and_rewrites_nothing(fake, build):
+    proc, lines, _, _ = build()
+    for name in "abcd":
+        assert proc(f"/tmp/{name}.fit", f"{name}.fit") is None
+    assert proc.pending() == frozenset()
+    proc.finish()
+    assert fake.prep_options == [{}]
+    assert len(fake.writes) == 4
+    assert not fake.finished
+    assert not any("Star flags" in line for line in lines)
+
+
+def test_star_flags_rewrite_the_kept_frames_once_the_list_is_built(fake, build):
+    reflagged = []
+    proc, lines, _, _ = build(
+        incremental_star_flags=True, on_reflag=lambda *a: reflagged.append(a),
+    )
+    for name in "abcd":
+        assert proc(f"/tmp/{name}.fit", f"{name}.fit") is None
+    assert fake.prep_options == [{"incremental_star_flags": True}]
+    # Four first writes without the list, then a, b and c again with it (c is
+    # the frame the list was built on; bandaid has already flagged it, and
+    # writing it again changes nothing). d came after: it is not kept.
+    stems = [(Path(dest).name.split(".")[0], flagged) for dest, flagged in fake.writes]
+    assert stems == [
+        ("a", False), ("b", False), ("c", False),
+        ("a", True), ("b", True), ("c", True),
+        ("d", False),
+    ]
+    assert [(name, qa["n_core_replaced"], reason) for name, qa, _, reason in reflagged] == [
+        ("a.fit", 5, None), ("b.fit", 5, None), ("c.fit", 5, None),
+    ]
+    settled = [line for line in lines if line.startswith("Star flags settled")]
+    assert len(settled) == 1 and "at frame 3: 3 earlier starlist(s)" in settled[0]
+    assert proc.pending() == frozenset()
+    # Each frame went to bandaid exactly once.
+    assert fake.frame_calls == ["a.fit", "b.fit", "c.fit", "d.fit"]
+    proc.finish()
+    assert not fake.finished  # already settled: nothing to finish
+
+
+def test_star_flags_finish_settles_a_short_run(fake, build):
+    proc, lines, _, _ = build(incremental_star_flags=True)
+    for name in "ab":
+        proc(f"/tmp/{name}.fit", f"{name}.fit")
+    assert len(fake.writes) == 2
+    assert proc.pending() == {"a.fit", "b.fit"}
+    proc.finish()
+    assert proc.pending() == frozenset()
+    assert fake.finished
+    assert [flagged for _, flagged in fake.writes] == [False, False, True, True]
+    assert any("at the end of the run: 2 earlier" in line for line in lines)
+    proc.finish()  # a second call has nothing left to do
+    assert len(fake.writes) == 4
+
+
+def test_star_flags_finish_with_too_few_frames_leaves_files_as_written(fake, build):
+    proc, lines, _, _ = build(incremental_star_flags=True)
+    proc("/tmp/a.fit", "a.fit")
+    proc.finish()
+    assert fake.finished and len(fake.writes) == 1
+    assert not any("Star flags settled" in line for line in lines)
+
+
+def test_star_flags_a_skipped_first_frame_does_not_end_the_keeping(fake, build):
+    # Only measured frames are kept, so "nothing kept" must not be read as
+    # "settled" after a frame that was skipped.
+    proc, _, _, _ = build(incremental_star_flags=True)
+    ok = fake.process_frame
+    fake.process_frame = lambda path, prep, **kw: types.SimpleNamespace(
+        ok=False, qa={"file": kw["label"]}, schema_version=1, by_filter={},
+        error=FrameError("no WCS"), reason_type="WCSSolveError",
+        pointing_offset=None, file=kw["label"],
+    )
+    assert proc("/tmp/a.fit", "a.fit") == "no WCS"
+    fake.process_frame = ok
+    for name in "bcd":
+        proc(f"/tmp/{name}.fit", f"{name}.fit")
+    rewritten = [Path(dest).name.split(".")[0] for dest, flagged in fake.writes if flagged]
+    assert rewritten == ["b", "c", "d"]
+
+
+def test_star_flags_reset_drops_the_kept_frames(fake, build):
+    proc, _, _, _ = build(incremental_star_flags=True)
+    for name in "ab":
+        proc(f"/tmp/{name}.fit", f"{name}.fit")
+    proc.reset()
+    fake.frame_calls.clear()
+    for name in "xyz":
+        proc(f"/tmp/{name}.fit", f"{name}.fit")
+    rewritten = [Path(dest).name.split(".")[0] for dest, flagged in fake.writes if flagged]
+    assert rewritten == ["x", "y", "z"]
+    assert len(fake.prep_calls) == 2
+
+
+def test_star_flags_a_rewrite_with_no_usable_star_removes_the_file(fake, build, tmp_path):
+    reflagged = []
+    proc, lines, _, _ = build(
+        incremental_star_flags=True, on_reflag=lambda *a: reflagged.append(a),
+    )
+    real_write = fake.write_starlist_set
+
+    def write(by_filter, dest):
+        real_write(by_filter, dest)
+        Path(dest).write_text("star")
+
+    fake.write_starlist_set = write
+    proc("/tmp/a.fit", "a.fit")
+    proc("/tmp/b.fit", "b.fit")
+    assert len(list(tmp_path.glob("*.star"))) == 2
+    fake.write_error = FrameError("no usable stars in any filter")
+    # The third frame settles the list; its own call must still succeed.
+    assert proc("/tmp/c.fit", "c.fit") is None
+    assert [p.name.split(".")[0] for p in tmp_path.glob("*.star")] == []
+    # Each gets a skipped record and the reason, in place of its first one.
+    assert [(name, qa["status"], reason) for name, qa, _, reason in reflagged] == [
+        (n, "skipped", "no usable stars in any filter") for n in ("a.fit", "b.fit", "c.fit")
+    ]
+    assert sum("starlist removed after re-flagging" in line for line in lines) == 3
+
+
+def test_star_flags_a_failing_reflag_never_fails_the_frame(fake, build):
+    proc, lines, _, _ = build(incremental_star_flags=True)
+
+    def boom(by_filter, prep):
+        raise KeyError("TR")
+
+    fake.reflag_stars = boom
+    # reflag_stars is bound at build time, so rebuild with the broken one.
+    proc, lines, _, _ = build(incremental_star_flags=True)
+    assert proc("/tmp/a.fit", "a.fit") is None
+    assert any("left as first written (KeyError" in line for line in lines)

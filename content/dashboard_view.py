@@ -66,6 +66,10 @@ INSTRUCTIONS = f"""
 """
 
 LOG_LINES = 12
+# Build the Seestar's static list of camera-replaced pixels as the frames
+# arrive (bandaid PR #199), and write a run's first starlists again once it
+# exists. See `make_bandaid_processor`.
+INCREMENTAL_STAR_FLAGS = True
 
 # The opt-in's consent text: the body of the dialog that opens when the box
 # is ticked (`ConsentCheckbox`; the box only ticks once the tester confirms
@@ -165,6 +169,13 @@ class DashboardView:
         # Rows of the current (or last) run, reported or not: the preview
         # shows the first chunk's worth.
         self._report_rows = []
+        # Rows not sent yet, in frame order: a frame whose star flags are
+        # not settled may still get a new QA record (`_on_reflag`), and the
+        # rows behind it wait so the order holds. See `_flush_rows`.
+        self._queued_rows = []
+        # Why a frame's rewritten starlist was removed, for a frame whose
+        # row is not queued yet (see `_on_reflag`).
+        self._reflag_reasons = {}
         # QA records from bandaid's on_qa hook, waiting for the frame's
         # outcome (on_frame) to be merged into a row.
         self._pending_qa = {}
@@ -196,7 +207,7 @@ class DashboardView:
             on_change=self._on_change,
             on_manifest=self._on_new_run,
             on_frame=self._report_frame,
-            on_end=self._report_end,
+            on_end=self._on_run_end,
         ).attach()
         self.drop_zone.feedback_url = self._report_url
         # A second listener on the drop zone's comm, beside the dashboard's
@@ -570,6 +581,8 @@ class DashboardView:
         self._run_outcome = None
         self._run_failure = None
         self._report_rows = []
+        self._queued_rows = []
+        self._reflag_reasons = {}
         self._pending_qa = {}
         self._qa_schema = 0
         self._resolved_site = (None, None)
@@ -602,15 +615,74 @@ class DashboardView:
             # by _report_header, so its counts keep following the run; the
             # page's final chunk carries the last header it was sent.)
             return
-        row = clean_row(qa, name=name, reason=None if ok else reason, elapsed_s=elapsed)
-        if self._report_id is not None:
-            self._report_send({
-                "type": "report_row",
-                "row": row,
-                "header": self._report_header(self._report_id),
-            })
-        # After the send, so a row whose send raised is not previewed as sent.
-        self._report_rows.append(row)
+        # Queued, not sent: a frame the processor may still write again (its
+        # star flags are not settled, see `make_bandaid_processor`) has a QA
+        # record that is not final, and `_on_reflag` replaces it here. Rows
+        # go out in frame order, so a row behind such a frame waits with it.
+        removed = self._reflag_reasons.pop(name, None)
+        self._queued_rows.append({
+            "name": name, "qa": qa,
+            "reason": removed if removed is not None else None if ok else reason,
+            "elapsed": elapsed,
+        })
+        self._flush_rows()
+
+    def _flush_rows(self, force=False):
+        # Send the queued rows from the front, up to the first frame whose
+        # star flags are still pending; all of them with `force` (the run is
+        # over and the processor has finished). Without incremental star
+        # flags nothing is ever pending and each row goes out as it comes.
+        if self._run_report_id is not None and self._report_id is None:
+            # The guard closed this run's report: nothing more is sent.
+            self._queued_rows = []
+            return
+        pending = frozenset() if force else self._processor.pending()
+        while self._queued_rows and self._queued_rows[0]["name"] not in pending:
+            item = self._queued_rows.pop(0)
+            row = clean_row(item["qa"], name=item["name"], reason=item["reason"],
+                            elapsed_s=item["elapsed"])
+            if self._report_id is not None:
+                self._report_send({
+                    "type": "report_row",
+                    "row": row,
+                    "header": self._report_header(self._report_id),
+                })
+            # After the send, so a row whose send raised is not previewed
+            # as sent.
+            self._report_rows.append(row)
+
+    def _on_reflag(self, name, qa, schema_version, reason=None):
+        # The processor's hook: a frame was written again with the star-flag
+        # list applied, and `qa` replaces its first record (`reason` is set
+        # when the rewrite left no usable star and the file was removed).
+        # Its row is still queued, since rows wait for exactly this. Must
+        # not raise.
+        try:
+            for item in self._queued_rows:
+                if item["name"] == name:
+                    item["qa"] = qa
+                    if reason is not None:
+                        item["reason"] = reason
+                    return
+            # Not queued yet: the frame whose own call settled the list is
+            # written again inside that call, before its outcome reaches
+            # `_report_frame`. Leave both where that will pick them up.
+            self._pending_qa[name] = qa
+            if reason is not None:
+                self._reflag_reasons[name] = reason
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_run_end(self, dashboard, outcome, failure=None):
+        # The dashboard's end hook, called before the run's files are offered
+        # for download: first let the processor finish its star flags (which
+        # can write some of the run's first starlists again), then close the
+        # tester report. Fenced separately so neither stops the other.
+        try:
+            self._processor.finish()
+        except Exception as exc:  # noqa: BLE001 - the run's files are on disk
+            self.log(f"End-of-run star flags failed: {type(exc).__name__}: {exc}")
+        self._report_end(dashboard, outcome, failure)
 
     def _report_end(self, _dashboard, outcome, failure=None):
         # Unless the guard already closed this run's report as report_error:
@@ -622,6 +694,9 @@ class DashboardView:
             self._run_outcome = outcome
             if outcome == "failed":
                 self._run_failure = failure
+        # Rows still waiting on star flags go out first: the processor has
+        # finished (`_on_run_end`), so every record is final now.
+        self._report_guard(self._flush_rows, True)
         self._report_guard(self._report_end_unguarded, outcome)
 
     def _report_end_unguarded(self, outcome):
@@ -734,6 +809,8 @@ class DashboardView:
                 on_qa=self._on_qa,
                 on_result=self._on_result,
                 retry_hint="drop the folder again to retry now",
+                incremental_star_flags=INCREMENTAL_STAR_FLAGS,
+                on_reflag=self._on_reflag,
             )
         except Exception as exc:  # noqa: BLE001 - any setup failure latches
             self.log(f"Pipeline setup failed: {type(exc).__name__}: {exc}")

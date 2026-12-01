@@ -194,8 +194,57 @@ bandaid CLI now behaves the same way over a folder, which is what bandaid
 photometry is unchanged; native e29ed5c is byte-identical to native
 66b4e03 and 98183ca on the 155 LS Psc frames, and the browser agrees with
 native as before (numbers in PROGRESS).
-The pin is now 1cf212a (2026-11-28, bandaid PR #196, 38 commits past
-9baaf7c). It brings bandaid PR #183: the Seestar50 profile names the
+The pin is now 3ff5ac9 (2026-11-30, bandaid PR #199 after PR #198, 25
+commits past 1cf212a; closes bandaid #184). It lets the Seestar's static
+list of always-overwritten pixels be built from frames given one at a time,
+which is what the dashboard needed: `prepare_batch(...,
+incremental_star_flags=True)` starts a builder that holds about 16.5 MB
+(not 20 raw frames), bandaid's `process_frame` counts each frame that
+reaches the flagger and builds the list inside the 20th, and `reflag_stars`
+and `finish_star_flags` apply the list to the frames photometered before it
+existed. `make_bandaid_processor(..., incremental_star_flags=True)`, which
+the dashboard passes (`dashboard_view.INCREMENTAL_STAR_FLAGS`), does the
+caller's part:
+
+- It keeps each measured frame's `FrameResult` and `.star` path while the
+  list is not settled, and after every later frame asks `reflag_stars` about
+  each kept frame. When the answer is True the file is written again and
+  its QA record recomputed with `qa_record_ok`; the log panel gets one line,
+  `Star flags settled at frame 20: 20 earlier starlist(s) written again in
+  0.18 s (flagged stars in them 128 -> 131).` (The 20th frame already
+  carries the list and is written a second time unchanged.)
+- `finish()` on the returned callable is called from the dashboard's end
+  hook (`DashboardView._on_run_end`), for a finished, failed or cancelled
+  run alike, before the run is offered for download. It calls
+  `finish_star_flags`, so a run that ended with 15 to 19 counted frames
+  builds the list then; with fewer there is no list, bandaid logs a
+  WARNING and the files stay as first written.
+- A rewrite that leaves no usable star removes the file and logs it. The
+  frame was already counted as measured on the page; its report row
+  becomes a skipped row. A star cannot be on the list in every frame of a
+  real field, so this is a guard, not an expected case.
+- The tester report waits: a frame's row is queued in the view until the
+  processor no longer lists the frame in `pending()`, and `on_reflag`
+  replaces the queued row's QA record, so a row always describes the file
+  as finally written. Rows go out in frame order, so a skipped frame behind
+  a waiting one waits with it. The cost: a run that dies in its first 19
+  measured frames (a closed or discarded tab, a kernel that hangs) leaves a
+  report with a header and no rows.
+- Each bandaid call counts toward the 20 frames, so a frame must never be
+  passed to the processor twice between resets. The dashboard cannot (the
+  assembler refuses a second upload of a name). The watch notebook's retry
+  loop can, so the notebook leaves the option off and still runs the exact
+  test only.
+
+Measured in headless Chrome on the built page (PROGRESS has the method):
+about 75 ms (13 %) more per frame for frames 2 to 19, about 0.27 s more on
+frame 20 (0.18 s of it writing 20 files again), nothing after; peak traced
+memory up 17.6 MB, and the WebAssembly heap 23.6 MB larger for the rest of
+the run. On the 155 LS Psc frames the browser now drops the same 25 L4 rows
+as a native run with the full list (15157 rows), where the exact test alone
+dropped 16.
+Before that the pin was 1cf212a (2026-11-28, bandaid PR #196, 38 commits past
+9baaf7c). It brought bandaid PR #183: the Seestar50 profile names the
 `seestar_core_replaced` star flagger, which runs by default
 (`PhotometryConfig.instrument_star_flags`) and drops a star from every
 filter's list on a frame where the camera overwrote the star's core pixel
@@ -205,8 +254,8 @@ Bayer plane. `FrameResult.schema_version` is 2 and the QA record gains
 reports carry as a new row column and the review page tallies. The flag has
 two parts in bandaid, an exact test on each frame and a static map of
 always-overwritten pixels built from the first 20 raw frames of a batch.
-`make_bandaid_processor` preps from one frame and passes no `state_frames`,
-so the dashboard runs the exact test only; the map waits on bandaid #184.
+At that pin `make_bandaid_processor` prepped from one frame and passed no
+`state_frames`, so the dashboard ran the exact test only.
 On the 155 LS Psc frames the exact test drops 16 of 15182 L4 rows (the map
 would drop 9 more), the surviving rows are identical to a flag-off run, a
 flag-off run is byte-identical to 9baaf7c, and the browser drops the same
