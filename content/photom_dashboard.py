@@ -419,9 +419,10 @@ def protocol_name(name):
 def _run_dir_name(folder, existing):
     """Pick the directory name for a new run under ``results/``.
 
-    ``folder`` is the dropped folder's name as the browser reported it --
-    untrusted input, so it goes through `protocol_name` like every other
-    browser-supplied name; a front end that sent nothing usable falls back
+    ``folder`` is the dropped or picked folder's name as the browser
+    reported it, or, for loose files, the first file's name without its
+    extension -- untrusted input, so it goes through `protocol_name` like
+    every other browser-supplied name; a front end that sent nothing usable falls back
     to ``run``. Names already in ``existing`` are disambiguated the way
     file managers do: ``foo``, ``foo (1)``, ``foo (2)``, ...
     """
