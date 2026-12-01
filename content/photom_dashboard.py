@@ -612,6 +612,22 @@ class LazyProcessor:
         if reset is not None:
             reset()
 
+    def finish(self):
+        """A run's frames have run out: pass that on to a built processor
+        that wants to know (`make_bandaid_processor`'s end-of-run star
+        flags). Nothing to do if no processor was built or it has no hook.
+        """
+        finish = getattr(self._built, "finish", None)
+        if finish is not None:
+            finish()
+
+    def pending(self):
+        """Names of the frames a built processor may still rewrite (see
+        `make_bandaid_processor`); empty when there is none or it keeps none.
+        """
+        pending = getattr(self._built, "pending", None)
+        return pending() if pending is not None else frozenset()
+
 
 # --------------------------------------------------------------------------
 # Output
@@ -1244,7 +1260,7 @@ def _route_bandaid_warnings(log):
 def make_bandaid_processor(
     user_meta, results_dir="results", *, log=print, cnn=None, on_prep=None,
     on_result=None, on_qa=None, provenance=None, clock=time.monotonic,
-    retry_hint=None,
+    retry_hint=None, incremental_star_flags=False, on_reflag=None,
 ):
     """Build the real `process_frame(path, name)` used in the browser.
 
@@ -1325,6 +1341,28 @@ def make_bandaid_processor(
     parentheses to the log line that announces a cooldown: how the caller's
     user gets an immediate retry (the dashboard's is a new folder drop, which
     calls `reset()`; the watch notebook's is re-running its cell).
+
+    `incremental_star_flags=True` asks bandaid to build an instrument's
+    per-batch star-flag list as the frames arrive (for the Seestar, the
+    static list of pixels the camera always replaces, built at the 20th
+    frame that reaches the flagger; bandaid PR #199). The frames written
+    before the list exists are flagged without it, so the processor keeps
+    each one's tables and path and, after every later frame, asks bandaid's
+    `reflag_stars` whether the list is settled; when it is, each kept frame's
+    `.star` file is written again with the list's flags applied and
+    `on_reflag(name, qa, schema_version, reason)` gets the QA record that
+    replaces its first one. `reason` is None, except when the rewrite left
+    no usable star: the file is then removed, `qa` is a skipped record and
+    `reason` says why. Like the other hooks it should not raise. The
+    returned callable also has `pending()`, the names of the frames still
+    kept (a frame in it may yet be rewritten, so its QA record is not
+    final), and `finish()`, to call when a run's frames have run out: it
+    lets bandaid build the list from fewer frames (15 to 19) and rewrites
+    what is still kept; afterwards nothing is pending. A caller that turns
+    this on must not pass a frame to the processor a second time before
+    `reset()`: every bandaid call counts toward the 20 frames. Off, the
+    default, nothing is kept or rewritten, `pending()` is empty and
+    `finish()` does nothing.
     """
     from pathlib import Path as _Path
 
@@ -1342,6 +1380,9 @@ def make_bandaid_processor(
         prepare_batch,
         qa_record_skipped,
     )
+    if incremental_star_flags:
+        # Only when asked for: these arrive with bandaid PR #199.
+        from bandaid import finish_star_flags, qa_record_ok, reflag_stars
 
     # Here, at build time, rather than on the first `process_frame` call:
     # nothing of bandaid's runs before this returns, so no warning is missed,
@@ -1375,7 +1416,11 @@ def make_bandaid_processor(
     # slowly, cleared only by reset()), gaia_until the clock time before
     # which prep is not retried (None once the cooldown is lifted), gaia_at
     # when the last slow failure ended.
-    batch = {"prep": None, "n": 0}
+    # `held` is the frames written before the star-flag list was settled, as
+    # (name, .star path, FrameResult); `settled` stops frames being kept once
+    # bandaid has answered for every kept frame. Both are only used with
+    # `incremental_star_flags`.
+    batch = {"prep": None, "n": 0, "held": [], "settled": False}
 
     def clear_gaia():
         batch.update(gaia_wait=None, gaia_until=None, gaia_at=None)
@@ -1385,6 +1430,74 @@ def make_bandaid_processor(
     def emit_qa(name, qa, schema_version):
         if on_qa is not None:
             on_qa(name, qa, schema_version)
+
+    # Passed only when on, so a bandaid without the keyword still works off.
+    prep_options = (
+        {"incremental_star_flags": True} if incremental_star_flags else {}
+    )
+
+    def rewrite_if_settled(name, star_path, result):
+        """Rewrite one kept frame if bandaid's star-flag list is settled.
+
+        Returns True when the frame need not be kept any more. Nothing here
+        may raise: this runs inside a later frame's call, and an exception
+        would report that frame as failed with its own file already on disk.
+        """
+        prep = batch["prep"]
+        try:
+            if not reflag_stars(result.by_filter, prep):
+                return False
+            before = result.qa.get("n_core_replaced")
+            try:
+                bandaid.write_starlist_set(result.by_filter, star_path)
+            except FrameError as exc:
+                # Every star is now flagged (`NoUsableStarsError`), or the
+                # rewritten list fails validation: the file written earlier
+                # is no longer right, so it goes. The frame was already
+                # counted as measured; the log line is the only notice.
+                try:
+                    os.remove(star_path)
+                except OSError:
+                    pass
+                log(f"[reflag] {name}: starlist removed after re-flagging: {exc}")
+                if on_reflag is not None:
+                    on_reflag(
+                        name,
+                        qa_record_skipped(
+                            name, exc, pointing_offset=result.pointing_offset,
+                        ),
+                        result.schema_version, str(exc),
+                    )
+                return True
+            qa = qa_record_ok(
+                result.file, result.by_filter,
+                forced_targets=prep.forced_targets,
+                pointing_offset=result.pointing_offset,
+            )
+            batch["reflagged"].append((before, qa.get("n_core_replaced")))
+            if on_reflag is not None:
+                on_reflag(name, qa, result.schema_version, None)
+        except Exception as exc:  # noqa: BLE001 - see the docstring
+            log(f"[reflag] {name}: left as first written "
+                f"({type(exc).__name__}: {exc})")
+        return True
+
+    def settle_held(when):
+        """Try every kept frame; log once when any were rewritten."""
+        if not batch["held"]:
+            return
+        started = time.monotonic()
+        kept = len(batch["held"])
+        batch["reflagged"] = []
+        batch["held"] = [h for h in batch["held"] if not rewrite_if_settled(*h)]
+        done = kept - len(batch["held"])
+        if done:
+            pairs = batch["reflagged"]
+            was = sum(b or 0 for b, _ in pairs)
+            now = sum(a or 0 for _, a in pairs)
+            log(f"Star flags settled {when}: {done} earlier starlist(s) "
+                f"written again in {time.monotonic() - started:.2f} s "
+                f"(flagged stars in them {was} -> {now}).")
 
     def process_frame(path, name):
         # `path` is already the MEMFS copy -- unlike the watch loop there is
@@ -1425,6 +1538,7 @@ def make_bandaid_processor(
                 batch["prep"] = prepare_batch(
                     path, cnn=cnn, config=config,
                     user_specific_metadata=dict(user_meta),
+                    **prep_options,
                 )
             except BatchPrepError as exc:
                 # Fatal to *prep*, not to the run: leave it None so a later
@@ -1507,10 +1621,11 @@ def make_bandaid_processor(
             return f"{result.reason_type}: {result.error}"
         by_filter = result.by_filter
         dest = _Path(results_dir() if callable(results_dir) else results_dir)
+        star_path = dest / starlist_name(_Path(name).stem, tag)
         try:
             # Looked up on `bandaid` at call time, not bound at build time,
             # so the notebook's stage timer can wrap it after this runs.
-            bandaid.write_starlist_set(by_filter, dest / starlist_name(_Path(name).stem, tag))
+            bandaid.write_starlist_set(by_filter, star_path)
         except FrameError as exc:
             # A frame-quality error at write time (`StarListValidationError`)
             # is this frame's problem, skipped like any other; its QA row is
@@ -1525,6 +1640,16 @@ def make_bandaid_processor(
         # time is the whole call (prep on the first frame, write included);
         # bandaid's own step is `result.elapsed_s`.
         batch["n"] += 1
+        if incremental_star_flags and not batch["settled"]:
+            # Keep this frame until bandaid's star-flag list is settled, and
+            # ask about every kept frame now that one more has been counted.
+            # Only a measured frame is kept (a skipped one has no tables to
+            # ask with), so "nothing kept" means "settled" only here, right
+            # after a frame was added. Before the per-frame line, so its
+            # time includes the rewrites on the frame that settles them.
+            batch["held"].append((name, star_path, result))
+            settle_held(f"at frame {batch['n']}")
+            batch["settled"] = not batch["held"]
         l4 = by_filter["L4"]
         log(f"[{batch['n']:>3d}] {time.monotonic() - started:5.1f}s  {name}  "
             f"{len(l4)} stars  fwhm={l4.meta['fwhm']:.2f}px")
@@ -1542,13 +1667,37 @@ def make_bandaid_processor(
         # cheap when the next folder really is the same field.
         batch["prep"] = None
         batch["n"] = 0
+        # The star-flag builder belongs to the prep, so the frames kept for
+        # it go with it; their files stay as written.
+        batch["held"] = []
+        batch["settled"] = False
         # A new folder gets an immediate attempt: re-dropping is how a tester
         # says "try again now", and it may be a different field.
         clear_gaia()
         # And a new run shows each once-per-run bandaid warning afresh.
         log_handler.seen.clear()
 
+    def finish():
+        # Called by the view when a run's frames have run out (finished or
+        # stopped). With 15 to 19 frames counted bandaid builds the list
+        # now; with fewer it logs a WARNING and the kept frames stay as
+        # written. Must not raise: the run's files are already on disk.
+        if not incremental_star_flags or batch["prep"] is None or batch["settled"]:
+            return
+        try:
+            finish_star_flags(batch["prep"])
+            settle_held("at the end of the run")
+        except Exception as exc:  # noqa: BLE001 - see above
+            log(f"[reflag] end-of-run star flags failed: {type(exc).__name__}: {exc}")
+        batch["held"] = []
+        batch["settled"] = True
+
+    def pending():
+        return frozenset(name for name, _path, _result in batch["held"])
+
     process_frame.reset = reset
+    process_frame.finish = finish
+    process_frame.pending = pending
     return process_frame
 
 

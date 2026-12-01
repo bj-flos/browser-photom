@@ -2328,3 +2328,229 @@ e29ed5c the browser shows exactly what native 9baaf7c shows (the numpy-2
 float32-exact x/y, the extra TG row in -004601, tot_count up to 8.8e-3), so
 the browser and native sides moved together. Playwright driver and compare
 outputs in this session's scratchpad browser-9baaf7c/.
+
+# bandaid pin moved to 1cf212a (2026-11-28)
+
+The runs below were made with only the pin changed (`fetch-bandaid` at
+1cf212a on branch `bump/bandaid-core-replaced`); the report-column changes
+that complete the bump are listed at the end. 1cf212a is
+bandaid main (merge of PR #196), 38 commits past 9baaf7c, and includes
+PR #183 (`seestar_core_replaced` star flagger, on by default through the
+Seestar50 profile; `FrameResult.schema_version` 2; QA column
+`n_core_replaced`). The dashboard preps from one frame and passes no
+`state_frames`, so the browser gets the exact per-frame test only, not the
+static replacement map (bandaid #184 is still open).
+
+Host tests at this pin: `pixi run test` 612 passed, 1 failed
+(`test_qa_columns_match_the_pinned_bandaid`: `QA_COLUMNS` in
+`content/feedback_report.py` and `feedback/report.schema.json` lack
+`n_core_replaced`, so tester reports silently drop it). `pixi run test-js`
+was not rerun (no JS change).
+
+Native, 155 LS Psc frames, scratch pixi env as on 2026-11-05 (python 3.13,
+numpy 2.5.4, astropy 7.2.0, scipy 1.18.1, photutils 3.1.1, twirl 0.6.0,
+eloy a056c91, `BANDAID_BALLET_BACKEND=numpy`, bandaid CLI):
+
+- Control, 9baaf7c: 155/155 `.star` files byte-identical to
+  `~/Downloads/ls_psc_reference_star_9baaf7c/`.
+- 1cf212a with `--no-instrument-flags`: 155/155 byte-identical to the same
+  reference. Nothing else in the 38 commits changes LS Psc output.
+- 1cf212a, flag on, static map (CLI default; map of 3087 pixels): 25 star
+  rows dropped per filter (0.16 % of L4's 15182; 16 distinct stars, 20 of
+  155 frames). Every surviving row is identical to the flag-off run.
+- 1cf212a, flag on, exact test only (`_load_state_frames` patched to return
+  nothing, which is what the dashboard does): 16 rows dropped per filter
+  (0.11 % of L4; 10 distinct stars, 13 frames). The map accounts for the
+  other 9.
+- No star is dropped often: the worst is 4 of its 155 frames.
+- Wall time 51 to 53 s against 65 s for the 9baaf7c control run just
+  before (one run each, same machine).
+
+Browser (dist-dash built from 58ed042 plus the pin change, feedback URL
+unset, headless system Chrome driven by Playwright): 155/155 photometered,
+0 skipped, median 0.6 s/frame, 184 s from drop to done (CDS refused at
+once, IDIA hung about 60 s, CfA answered). Against the native exact-only
+run: row counts identical in all four filters with no one-sided rows, so
+the same 16 rows are dropped; max |dx|, |dy| 1.2e-4 px; fwhm max 2.2e-5
+relative; tot_count max 6.1e-3 (TG -045725); count_err max 1.1e-2 (TB
+-041108). These are the same figures as at 9baaf7c (issue #8 round-off).
+
+Kept in `~/Downloads`: `ls_psc_reference_star_1cf212a_exact_only/`,
+`ls_psc_reference_star_1cf212a_with_map/`, the browser zip
+(`...bandaid-1cf212a.browser-photom-58ed042-dirty.zip`),
+`ls_psc_drive_dashboard.mjs` (the Playwright driver),
+`ls_psc_flag_drop_counts.py`, `ls_psc_native_runs_1cf212a.sh` and
+`ls_psc_native_env_pixi.toml`.
+
+Made into the pin bump the same day: `n_core_replaced` added to
+`feedback_report.QA_COLUMNS` (a count column), to `qa_row` in
+`feedback/report.schema.json` and to the review page's statistics table
+(`scripts/feedback_summary.py`); the pin comment in `pixi.toml` and the pin
+named in `docs/development.md`, `docs/notebooks.md` and `docs/dashboard.md`
+updated. `pixi run test` 613 passed, `pixi run test-js` 105 passed, worker
+tests 81 passed. The worker imports the schema and refuses unknown row
+keys, so the deployed worker rejects chunks from this build until it is
+redeployed: deploy the worker from this branch before merging. Still open
+in issue #30: the static map for the browser, and what the log panel says
+about it.
+
+# Trial of bandaid PR #199 at 59a139d: Seestar static list built as frames arrive (2026-11-29)
+
+A trial against an open bandaid pull request, on the local branch
+`trial/bandaid-incremental-star-flags` (on top of the 1cf212a pin bump),
+so that anything awkward in the API can still change before it merges.
+Not for merging as is: the pin names a pull-request head.
+
+bandaid PR #199 (closes bandaid #184, the part of issue #30 still open)
+adds `prepare_batch(..., incremental_star_flags=True)`, `reflag_stars`
+and `finish_star_flags`. The Seestar's static list of camera-replaced
+pixels is then built inside `process_frame` at the 20th frame that reaches
+the flagger; the frames before it are flagged with the exact per-frame
+test only until the caller writes them again.
+
+What changed here:
+
+- `make_bandaid_processor(..., incremental_star_flags=False,
+  on_reflag=None)`. On, it keeps each measured frame's `FrameResult` and
+  `.star` path until `reflag_stars` returns True for it, then writes the
+  file again and recomputes its QA record with `qa_record_ok`. The
+  returned callable has `finish()` (calls `finish_star_flags`, then tries
+  the kept frames once more). A rewrite that leaves no usable star removes
+  the file and logs it. Nothing in the rewrite step can fail the frame
+  whose call it runs inside. One log line when frames are rewritten:
+  `Star flags settled at frame 20: 20 earlier starlist(s) written again in
+  0.18 s (flagged stars in them 128 -> 131).`
+- `LazyProcessor.finish()`, and `DashboardView._on_run_end` calls it from
+  the dashboard's end hook, before the tester report is closed and before
+  the run is offered for download. `dashboard_view.INCREMENTAL_STAR_FLAGS
+  = True` turns it on for the dashboard.
+- The watch notebook is unchanged and stays on the exact-only path: its
+  retry loop can pass a frame to bandaid twice, and each call counts
+  toward the 20 frames.
+- Eight tests in `tests/test_bandaid_processor.py`. `pixi run test` 621
+  passed, `pixi run test-js` passed.
+
+Not done, and needed before this ships:
+
+- The tester report's row for each of the first 19 frames is sent when the
+  frame finishes, before it is re-flagged, so its QA values
+  (`n_core_replaced`, star counts) are the first-pass ones. `on_reflag`
+  hands the view the recomputed record, but nothing uses it yet. Either
+  the first rows are held back until the list is settled, or a corrected
+  row is sent (a report-schema and worker change).
+- A frame whose rewrite removes its file was already counted as measured
+  on the page.
+- The notebook's retry.
+
+Browser runs (headless system Chrome driven by Playwright, feedback URL
+unset, the built page served locally; per-frame times read from the log
+panel with the per-frame line patched to milliseconds in the served copy
+only):
+
+- SS Leo, first 40 frames (30 s exposures), three runs each way. Median
+  time per frame, frames 2 to 19: 0.624, 0.624, 0.625 s on; 0.556, 0.548,
+  0.549 s off, so about 75 ms (13 %) more per frame while the list is being
+  built. Frame 20: 0.81 to 0.83 s on, 0.54 to 0.57 s off; 0.18 s of the
+  difference is writing 20 files again. Frames 21 to 40: 0.546 to 0.554 s
+  on, 0.546 to 0.558 s off.
+- LS Psc, 155 frames, one run each way: frames 2 to 19 0.664 s on, 0.589 s
+  off; frame 20 0.811 against 0.593 s; frames 21 to 155 0.535 against
+  0.537 s. 155/155 photometered both ways.
+- Memory, SS Leo 40 frames, one run each way with `tracemalloc` started at
+  import and the WebAssembly heap top read with `sbrk(0)` (both only in
+  the served copy; tracing roughly doubles the frame time, so these runs
+  give no timings). Traced bytes in use after frame 1: 235.7 MB on, 220.0
+  off (+15.7 MB, the builder). After frame 19: 239.1 against 221.4
+  (+17.7 MB; the 19 kept frames add about 2 MB, 110 KB each). After frame
+  20: 224.3 against 221.5 (+2.8 MB stays). Peak traced: 316.0 against
+  298.4 MB (+17.6). Heap top: 536.7 against 521.0 MB through frame 20,
+  544.6 against 521.0 MB from frame 21 on (+23.6 MB; the heap never
+  shrinks). The renderer's resident size (1.2 to 1.9 GB peak) scatters by
+  more than that from run to run and shows nothing.
+
+Output:
+
+- SS Leo, on against off: the on run loses 3 L4 rows in frames 1 to 19
+  (frames 1, 4 and 15), 1 in frame 20 and 7 in frames 21 to 40; no row is
+  added and every surviving row is identical. Frame
+  `Light_SS Leo_30.0s_IRCUT_20260417-224021` loses the star at x=608.61,
+  y=946.22 in all four filters, as bandaid's own run does. Two on runs are
+  identical.
+- SS Leo, first 17 frames only: the list is built at the end of the run
+  (`Star flags settled at the end of the run: 17 earlier starlist(s)
+  written again in 0.15 s`), and the 17 files are identical to the same
+  frames of the 40-frame run.
+- LS Psc 155: 15166 L4 rows off, 15157 on. These are the row counts of the
+  native 1cf212a exact-only and with-map runs, and the on run matches the
+  native with-map run row for row (the same 9 rows of 8 stars dropped,
+  none in the first 19 frames).
+
+Kept in `~/Downloads/browser_photom_trial_59a139d/`: the driver
+(`drive_trial.mjs`), the server (`serve.py`; `python -m http.server`
+drops connections when a Voici page opens a few hundred at once), the run
+script, and each run's log lines, memory samples, page text and zip.
+The kernel reads the dashboard's Python files from
+`dist-dash/xeus/browser-photom/kernel_packages/mount_0.tar.gz`, not from
+`dist-dash/files/`, so a patch to a built copy has to go into that archive.
+
+# bandaid pin moved to 3ff5ac9; static list built as frames arrive (2026-11-30)
+
+bandaid PR #199 merged as 3ff5ac9, 25 commits past 1cf212a (PR #198, the
+streaming builder, then #199, the caller's API). `src/` is the same as at
+59a139d, the commit the trial above ran, so its timing and memory numbers
+stand; the merge changed only the API page's example, which now skips
+frames with no tables (found in the trial). No requirement moved, so
+`environment.yml` is unchanged. The trial branch became the pin bump:
+branch `bump/bandaid-incremental-star-flags`, on top of the 1cf212a bump
+(PR #39, not merged yet).
+
+On top of the trial's code:
+
+- The tester report waits for a frame's star flags. `_report_frame` now
+  queues the row and `_flush_rows` sends queued rows from the front, up to
+  the first frame the processor still lists in `pending()`; `_on_reflag`
+  (the processor's `on_reflag` hook) replaces a queued row's QA record, and
+  `_report_end` sends whatever is left once the processor has finished. So
+  the first 19 measured frames' rows go out together when the list is
+  built, in frame order, each describing its file as finally written. No
+  change to the report schema, the page or the worker. The cost: a run
+  that dies in its first 19 measured frames leaves a report with a header
+  and no rows.
+- `on_reflag(name, qa, schema_version, reason)`: on a rewrite that leaves
+  no usable star the file is removed, `qa` is a skipped record and `reason`
+  says why, and the row is reported as skipped. The page had already
+  counted the frame as measured.
+- `process_frame.pending()` and `LazyProcessor.pending()`.
+- The watch notebook is not changed and leaves the option off (it is not
+  in use; its retry could count a frame twice).
+- Pin and its comment in `pixi.toml`; the pin named in
+  `docs/development.md`, `docs/notebooks.md` and `docs/dashboard.md`, which
+  also describes all of the above.
+
+Tests: `pixi run test` 626 passed (13 new: 8 for the processor, 5 for the
+report), `pixi run test-js` 105 passed, worker tests 81 passed.
+
+LS Psc, 155 frames, at 3ff5ac9:
+
+- Native (`bandaid process`, default flags, the scratch env of the
+  1cf212a trial): 155/155 in 68 s. Row for row and value for value the
+  same as the native 1cf212a run with the full list, in all four filters
+  (15157 L4 rows). Kept as `~/Downloads/ls_psc_reference_star_3ff5ac9/`.
+- Browser (dist-dash built from this branch, feedback URL unset, headless
+  system Chrome driven by Playwright): 155/155 photometered, 0 skipped,
+  median 0.5 s/frame, 105 s from drop to done. Log: `Star flags settled at
+  frame 20: 20 earlier starlist(s) written again in 0.15 s (flagged stars
+  in them 7 -> 7).` Against the native run: row counts identical in all
+  four filters with no one-sided rows (10037 TR, 7738 TB, 13185 TG, 15157
+  L4), so the browser now drops the same 25 L4 rows as native, 9 more than
+  the exact test alone; max |dx|, |dy| 1.2e-4 px; fwhm max 2.2e-5 relative;
+  tot_count max 6.1e-3 (TG -045725); count_err max 1.1e-2 (TB -041108).
+  The same figures as at 1cf212a and 9baaf7c (issue #8 round-off). Zip
+  kept in `~/Downloads`.
+- SS Leo, first 40 frames, browser: identical to the trial's run at
+  59a139d.
+
+That covers what was still open in issue #30: the static list in the
+browser, and what the log panel says about it (the `Star flags settled ...`
+line; a run that ends with fewer than 15 counted frames gets bandaid's own
+WARNING as a `bandaid: ...` line, which was not exercised in the browser).

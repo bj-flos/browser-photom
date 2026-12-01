@@ -125,7 +125,8 @@
         "plane_dx_slope_x": { "$ref": "#/$defs/num" },
         "plane_dx_slope_y": { "$ref": "#/$defs/num" },
         "plane_dy_slope_x": { "$ref": "#/$defs/num" },
-        "plane_dy_slope_y": { "$ref": "#/$defs/num" }
+        "plane_dy_slope_y": { "$ref": "#/$defs/num" },
+        "n_core_replaced": { "$ref": "#/$defs/count" }
       }
     }
   }

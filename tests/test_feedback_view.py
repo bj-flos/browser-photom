@@ -942,3 +942,128 @@ def test_a_finished_run_has_no_failure(view):
 def test_the_consent_says_a_failed_run_sends_its_error_message(view):
     text = " ".join(view.report_opt_in.consent_html.split())
     assert "error message" in text and "status line" in text
+
+
+# -- rows wait for a frame's star flags (bandaid's incremental star-flag list) --
+
+
+class HoldingProcessor:
+    """Stands in for `make_bandaid_processor` with incremental star flags:
+    keeps each measured frame pending until `settle_at` frames have been
+    measured (or `finish()`), then hands the view a new QA record for each.
+    """
+
+    def __init__(self, view, settle_at, skip=()):
+        self.view, self.settle_at, self.skip = view, settle_at, set(skip)
+        self.held = []
+        self.settled = False
+        self.removed = set()
+
+    def __call__(self, path, name):
+        if name in self.skip:
+            self.view._on_qa(name, {"file": name, "status": "skipped"}, 2)
+            return "no WCS solution"
+        self.view._on_qa(name, {"file": name, "status": "ok", "n_core_replaced": 0}, 2)
+        if not self.settled:
+            self.held.append(name)
+            if len(self.held) >= self.settle_at:
+                self._settle()
+        return None
+
+    def _settle(self):
+        for name in self.held:
+            if name in self.removed:
+                self.view._on_reflag(name, {"file": name, "status": "skipped"}, 2,
+                                     "no usable stars in any filter")
+            else:
+                self.view._on_reflag(
+                    name, {"file": name, "status": "ok", "n_core_replaced": 1}, 2, None)
+        self.held = []
+        self.settled = True
+
+    def pending(self):
+        return frozenset(self.held)
+
+    def finish(self):
+        if not self.settled:
+            self._settle()
+
+    def reset(self):
+        self.held, self.settled = [], False
+
+
+def holding_view(view, **kw):
+    proc = HoldingProcessor(view, **kw)
+    view._processor = type(view._processor)(lambda: proc)
+    fill(view)
+    view.report_opt_in.value = True
+    return proc
+
+
+def rows_sent(view):
+    return [(c["row"]["file"], c["row"].get("n_core_replaced"), c["row"].get("reason"))
+            for c in reports(view) if c["type"] == "report_row"]
+
+
+def test_rows_wait_until_the_frames_star_flags_are_settled(view):
+    holding_view(view, settle_at=3)
+    manifest(view, "a.fit", "b.fit", "c.fit", "d.fit")
+    upload(view, "a.fit")
+    upload(view, "b.fit")
+    assert rows_sent(view) == []
+    upload(view, "c.fit")
+    # All three at once, in frame order, with the records that replaced the
+    # first ones.
+    assert rows_sent(view) == [("a.fit", 1, None), ("b.fit", 1, None), ("c.fit", 1, None)]
+    upload(view, "d.fit")
+    assert rows_sent(view)[-1] == ("d.fit", 0, None)
+    kinds = [c["type"] for c in reports(view)]
+    assert kinds == ["report_start"] + ["report_row"] * 4 + ["report_end"]
+
+
+def test_a_skipped_frame_behind_a_waiting_one_keeps_its_place(view):
+    holding_view(view, settle_at=2, skip={"b.fit"})
+    manifest(view, "a.fit", "b.fit", "c.fit")
+    upload(view, "a.fit")
+    upload(view, "b.fit")
+    assert rows_sent(view) == []
+    upload(view, "c.fit")
+    assert rows_sent(view) == [
+        ("a.fit", 1, None), ("b.fit", None, "no WCS solution"), ("c.fit", 1, None),
+    ]
+
+
+def test_a_short_run_sends_its_waiting_rows_before_the_end(view):
+    holding_view(view, settle_at=20)
+    manifest(view, "a.fit", "b.fit")
+    upload(view, "a.fit")
+    upload(view, "b.fit")
+    # The run ended with the frames still pending: the processor finished
+    # them, and the rows went out ahead of report_end.
+    assert rows_sent(view) == [("a.fit", 1, None), ("b.fit", 1, None)]
+    assert [c["type"] for c in reports(view)][-1] == "report_end"
+    assert [r["file"] for r in view._report_rows] == ["a.fit", "b.fit"]
+
+
+def test_a_frame_whose_rewrite_removed_its_file_is_reported_as_skipped(view):
+    proc = holding_view(view, settle_at=3)
+    # a.fit was waiting; c.fit is the frame whose own call settles the list.
+    proc.removed = {"a.fit", "c.fit"}
+    manifest(view, "a.fit", "b.fit", "c.fit")
+    for name in ("a.fit", "b.fit", "c.fit"):
+        upload(view, name)
+    gone = "no usable stars in any filter"
+    assert rows_sent(view) == [("a.fit", None, gone), ("b.fit", 1, None), ("c.fit", None, gone)]
+
+
+def test_an_unreported_run_still_collects_its_waiting_rows_for_the_preview(view):
+    holding_view(view, settle_at=2)
+    view.report_opt_in.value = False
+    manifest(view, "a.fit", "b.fit")
+    upload(view, "a.fit")
+    assert view._report_rows == []
+    upload(view, "b.fit")
+    assert [(r["file"], r["n_core_replaced"]) for r in view._report_rows] == [
+        ("a.fit", 1), ("b.fit", 1),
+    ]
+    assert reports(view) == []
