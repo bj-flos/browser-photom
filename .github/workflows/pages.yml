@@ -25,7 +25,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: prefix-dev/setup-pixi@v0.10.1
         with:
@@ -50,9 +50,12 @@ jobs:
           touch dist-dash/.nojekyll
           du -sh dist-dash
 
-      - uses: actions/upload-pages-artifact@v3
+      # From v4 on this action leaves out dot-files unless told otherwise;
+      # keep them so `.nojekyll` above is still published.
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: dist-dash
+          include-hidden-files: true
 
   deploy:
     needs: build
@@ -62,4 +65,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

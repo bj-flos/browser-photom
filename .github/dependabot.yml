@@ -1,0 +1,26 @@
+# Dependabot version updates: https://docs.github.com/en/code-security/dependabot
+#
+# Not covered here, on purpose: the pixi environments (pixi.toml, pixi.lock)
+# and the browser kernel's environment.yml. Those carry pins that must move
+# together or not at all (see CLAUDE.md, "Environments").
+version: 2
+updates:
+  # The actions used by .github/workflows/. One pull request for all of them.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # The tester-report worker's npm packages. No workflow runs its tests, so
+  # before merging one of these: `cd feedback-worker && pixi run npm test`,
+  # and redeploy the worker afterwards (docs/feedback-deploy.md).
+  - package-ecosystem: npm
+    directory: /feedback-worker
+    schedule:
+      interval: monthly
+    groups:
+      worker:
+        patterns: ["*"]
