@@ -63,7 +63,9 @@ def make_dashboard(tmp_path, process_frame=None, **kw):
         # (`starlist_name`); the bare stem keeps these assertions readable,
         # and nothing here keys on the stamp.
         (Path(holder["dash"].current_run_dir) / (name.rsplit(".", 1)[0] + ".star")).write_text(
-            f"#AAVSO\n{name}\n"
+            f"#AAVSO\n{name}\n",
+            # Compared as bytes below; text mode would write \r\n on Windows.
+            newline="\n",
         )
 
     kw.setdefault("provenance", TAG)

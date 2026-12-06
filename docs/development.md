@@ -23,6 +23,28 @@ environment has (anywidget is pinned there for the build).
 `pixi run test-js` has no npm dependencies; it runs directly against
 `content/dropzone.js` with `node --test`.
 
+## Building on Windows
+
+`pixi run build` and `pixi run -e dash build-dash` work on Windows (win-64),
+with two one-time prerequisites:
+
+- **Developer Mode** (Settings → System → Advanced, or "For developers" on
+  older builds). The kernel's emscripten packages contain symbolic links,
+  which Windows lets a normal user create only in Developer Mode; without it
+  micromamba fails with "Can't create ...".
+- **Network certificates**, only behind a proxy that re-signs TLS traffic:
+  micromamba then fails with "schannel: the certificate chain is incomplete".
+  Point `MAMBA_SSL_VERIFY` and `PIP_CERT` at a PEM bundle of the proxy's CA,
+  and set `pixi config set --local tls-root-certs system` for pixi itself.
+
+On win-64 the build tasks differ from Linux and macOS in one step: micromamba
+lays out the kernel's noarch packages for the host, in `Lib/site-packages`,
+where the kernel's Python never looks. So `build-kernel-env`
+(`scripts/build_kernel_env.py`) creates the environment in `kernel-env/`,
+moves those packages to `lib/python3.X/site-packages`, and the build is
+pointed at it with `--XeusAddon.prefix`. A build whose kernel fails with
+`No module named 'xeus_python_shell'` skipped that step.
+
 ## Layout
 
 - `environment.yml` — the WASM kernel environment (emscripten-forge + conda-forge noarch).
@@ -81,6 +103,10 @@ environment has (anywidget is pinned there for the build).
 - `scripts/local_helper.py` — stdlib-only local helper (`pixi run helper DIR`, port 8001);
   serves `DIR` at `/list` + `/files/<name>` (with Range support) and CORS-proxies
   `/proxy/<full-target-url>`, restricted to allowed browser origins.
+- `scripts/fetch_src.py` — the `fetch-*` pixi tasks: clones a source checkout
+  when it is missing, then pulls it or checks out its pinned commit.
+- `scripts/build_kernel_env.py` — the win-64 `build-kernel-env` task; see
+  [Building on Windows](#building-on-windows).
 - `scripts/write_build_info.py` — the `build-info` pixi task (a dependency of
   `build` and `build-dash`): writes the gitignored `content/build_info.py` with the
   bandaid and browser-photom SHAs that the dashboard stamps into every `.star` and

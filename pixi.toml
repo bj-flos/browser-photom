@@ -2,15 +2,17 @@
 authors = ["Matt Craig <mattwcraig@gmail.com>"]
 channels = ["conda-forge"]
 name = "browser-photom"
-platforms = ["osx-arm64", "linux-64"]
+platforms = ["osx-arm64", "linux-64", "win-64"]
 version = "0.1.0"
 
 [tasks]
 # Every fetch-* task clones only when the checkout is missing, and otherwise
 # lets the fetch/pull/checkout fail loudly: the earlier `cmd 2>/dev/null ||
 # git clone` shape hid the real error (a dirty tree, an unfetched commit) and
-# then failed on "destination path already exists" instead.
-fetch-astrowidgets = "(test -d astrowidgets-src || git clone https://github.com/astropy/astrowidgets astrowidgets-src) && git -C astrowidgets-src pull --ff-only"
+# then failed on "destination path already exists" instead. The logic lives in
+# scripts/fetch_src.py rather than a `test -d ... ||` one-liner because pixi's
+# task shell has no `test` on Windows.
+fetch-astrowidgets = "python scripts/fetch_src.py https://github.com/astropy/astrowidgets astrowidgets-src"
 # Full clone (not shallow) so hatch-vcs sees tags. Pinned (detached HEAD) to the
 # bandaid commit the dashboard was validated against, so a redeploy cannot
 # silently pick up whatever bandaid main is at build time. 9baaf7c is the
@@ -51,17 +53,22 @@ fetch-astrowidgets = "(test -d astrowidgets-src || git clone https://github.com/
 # Move the pin deliberately, together with the call in
 # `make_bandaid_processor` (the one place this repo calls bandaid; the watch
 # notebook goes through it too).
-fetch-bandaid = "(test -d bandaid-src || git clone https://github.com/mwcraig/bandaid bandaid-src) && git -C bandaid-src fetch && git -C bandaid-src checkout 9baaf7c"
+fetch-bandaid = "python scripts/fetch_src.py https://github.com/mwcraig/bandaid bandaid-src --rev 9baaf7c"
 # Pinned to the commit bandaid's pyproject pins (detached HEAD)
-fetch-eloy = "(test -d eloy-src || git clone https://github.com/mwcraig/eloy eloy-src) && git -C eloy-src fetch && git -C eloy-src checkout a056c91a945772e0520a89695f8fcd16fda36870"
-fetch-starlist-schema = "(test -d aavso-starlist-schema-src || git clone https://github.com/mwcraig/aavso-starlist-schema aavso-starlist-schema-src) && git -C aavso-starlist-schema-src pull --ff-only"
+fetch-eloy = "python scripts/fetch_src.py https://github.com/mwcraig/eloy eloy-src --rev a056c91a945772e0520a89695f8fcd16fda36870"
+fetch-starlist-schema = "python scripts/fetch_src.py https://github.com/mwcraig/aavso-starlist-schema aavso-starlist-schema-src"
 # Writes content/build_info.py (gitignored) with the bandaid and browser-photom
 # SHAs this build embeds in every starlist's file name and in the zip name --
 # the starlist schema has no software-version field yet. After fetch-bandaid
 # so the SHA is the pinned checkout's, and before either build so the module
 # is copied into the kernel with the rest of content/.
 build-info = { cmd = "python scripts/write_build_info.py", depends-on = ["fetch-bandaid"] }
-build = { cmd = "jupyter lite build --contents content --output-dir dist", depends-on = ["fetch-astrowidgets", "fetch-bandaid", "fetch-eloy", "fetch-starlist-schema", "build-info"] }
+# MAMBA_NO_RC: jupyterlite-xeus runs micromamba to build the kernel's
+# emscripten env from environment.yml, and micromamba otherwise also reads the
+# user's ~/.condarc / ~/.mambarc -- and a `channels: [defaults]` there adds
+# repo.anaconda.com to the solve. environment.yml names every channel the
+# kernel needs.
+build = { cmd = "jupyter lite build --contents content --output-dir dist", env = { MAMBA_NO_RC = "true" }, depends-on = ["fetch-astrowidgets", "fetch-bandaid", "fetch-eloy", "fetch-starlist-schema", "build-info"] }
 serve = "python -m http.server 8000 --directory dist"
 # Image file server + CORS proxy on :8001 (see content/helper.py), e.g.
 #   pixi run helper ~/Downloads/ey_uma
@@ -88,6 +95,20 @@ pytest = "*"
 jsonschema = "*"
 nodejs = "*"
 
+# Keep Windows on the nodejs the other platforms are locked at: newer releases
+# change what the URL parser accepts (26.13 parses https://xn--a/), and
+# tests/test_write_build_info.py checks its lists against that parser.
+[target.win-64.dependencies]
+nodejs = "26.6.*"
+
+# On Windows, micromamba puts the kernel's noarch packages in Lib/site-packages
+# instead of lib/python3.X/site-packages, and the kernel then fails to start
+# (No module named 'xeus_python_shell'). scripts/build_kernel_env.py builds
+# the env and fixes the layout; the build is then pointed at it.
+[target.win-64.tasks]
+build-kernel-env = { cmd = "python scripts/build_kernel_env.py environment.yml kernel-env", env = { MAMBA_NO_RC = "true" }, depends-on = ["fetch-astrowidgets", "fetch-bandaid", "fetch-eloy", "fetch-starlist-schema"] }
+build = { cmd = "jupyter lite build --contents content --output-dir dist --XeusAddon.prefix=kernel-env/envs/browser-photom", depends-on = ["build-info", "build-kernel-env"] }
+
 # Voici lives in its own environment on purpose: voici 0.10 -> voici-core pins
 # jupyterlite-core >=0.7,<0.8, and the default environment resolves 0.8.x.
 # Putting voici in [dependencies] would silently downgrade the JupyterLab dev
@@ -97,8 +118,13 @@ voici = "*"
 anywidget = "==0.11.0"
 
 [feature.dash.tasks]
-build-dash = { cmd = "voici build --contents content --output-dir dist-dash", depends-on = ["fetch-astrowidgets", "fetch-bandaid", "fetch-eloy", "fetch-starlist-schema", "build-info"] }
+# MAMBA_NO_RC: see `build` above.
+build-dash = { cmd = "voici build --contents content --output-dir dist-dash", env = { MAMBA_NO_RC = "true" }, depends-on = ["fetch-astrowidgets", "fetch-bandaid", "fetch-eloy", "fetch-starlist-schema", "build-info"] }
 serve-dash = "python -m http.server 8010 --directory dist-dash"
+
+# See [target.win-64.tasks] above.
+[feature.dash.target.win-64.tasks]
+build-dash = { cmd = "voici build --contents content --output-dir dist-dash --XeusAddon.prefix=kernel-env/envs/browser-photom", depends-on = ["build-info", "build-kernel-env"] }
 
 [environments]
 dash = ["dash"]

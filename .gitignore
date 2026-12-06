@@ -14,6 +14,9 @@ bandaid-src/
 eloy-src/
 aavso-starlist-schema-src/
 
+# the kernel's emscripten env, built by scripts/build_kernel_env.py on Windows
+kernel-env/
+
 # written by `pixi run build-info` (scripts/write_build_info.py): the SHAs
 # one build stamps into starlist names; describes a build, not the source
 content/build_info.py

@@ -16,7 +16,8 @@ from photom_dashboard import build_results_zip
 def _write(root, name, text):
     p = root / name
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text)
+    # The tests compare bytes; text mode would write \r\n on Windows.
+    p.write_text(text, newline="\n")
     return p
 
 
