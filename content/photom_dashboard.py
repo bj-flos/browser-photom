@@ -40,15 +40,18 @@ __all__ = [
     "RunState",
     "SLOWDOWN_FACTOR",
     "build_results_zip",
+    "decompress_fz",
     "feedback_url",
     "format_duration",
     "hidden_banner_text",
+    "is_fpacked",
     "make_bandaid_processor",
     "provenance_tag",
     "run_dashboard",
     "running_notice",
     "software_versions",
     "starlist_name",
+    "unpacked_name",
     "validate_metadata",
     "zip_name",
 ]
@@ -569,6 +572,45 @@ class FrameProcessor:
         return (False, str(reason)) if reason else (True, None)
 
 
+def is_fpacked(name):
+    """True for a tile-compressed (fpack) frame name, ``*.fits.fz`` etc."""
+    return str(name).lower().endswith(".fz")
+
+
+def unpacked_name(name):
+    """``frame.fits.fz`` -> ``frame.fits``; other names unchanged."""
+    return str(name)[:-3] if is_fpacked(name) else str(name)
+
+
+def decompress_fz(src, dest):
+    """Write the fpacked FITS at ``src`` to ``dest`` as a plain FITS file.
+
+    Asterism frames can arrive Rice-compressed (``.fits.fz``), which bandaid
+    does not read. The image is the first compressed HDU; its header (the
+    original image header, as astropy reconstructs it) goes into a plain
+    primary HDU with the decompressed data. Any further HDUs are dropped:
+    bandaid reads only the image. astropy is imported here, not at module
+    level, for the reason the module docstring gives.
+    """
+    from astropy.io import fits
+
+    with fits.open(src) as hdul:
+        image = next(
+            (h for h in hdul if isinstance(h, fits.CompImageHDU)),
+            None,
+        )
+        if image is None:
+            raise ValueError(f"{os.path.basename(str(src))}: no compressed image in the file")
+        header = image.header.copy()
+        data = image.data
+    # Extension-only structure cards do not belong in a primary header;
+    # PrimaryHDU writes SIMPLE/BITPIX/NAXIS* itself.
+    for card in ("XTENSION", "PCOUNT", "GCOUNT"):
+        header.remove(card, ignore_missing=True)
+    primary = fits.PrimaryHDU(data=data, header=header)
+    primary.writeto(dest, overwrite=True)
+
+
 class LazyProcessor:
     """A `process_frame(path, name)` callable built from a zero-arg factory
     the first time it is actually needed, with a latch so a factory that
@@ -755,6 +797,10 @@ class PhotometryDashboard:
         self._runs = []
         self.current_run_name = None
         self.current_run_dir = self.results_dir
+        # Where the current run's starlists came from: "local" (photometered
+        # here, from a manifest) or "asterism" (imported as Asterism made
+        # them, `import_starlists`); None before the first run.
+        self.current_run_source = None
         # (hidden_ms, frames) per reported hidden-tab episode of the current
         # run; reset by each accepted manifest.
         self.hidden_episodes = []
@@ -881,6 +927,7 @@ class PhotometryDashboard:
         self._runs.append(run_name)
         self.current_run_name = run_name
         self.current_run_dir = str(run_dir)
+        self.current_run_source = "local"
         self.assembler.reset()  # a second drop starts clean
         self.state.seed(names, sizes)
         self.hidden_episodes = []
@@ -904,6 +951,59 @@ class PhotometryDashboard:
                 })
         self._finish_if_done()
         self._changed()
+
+    def import_starlists(self, folder, files):
+        """Add a finished run made of starlists someone else produced.
+
+        Asterism mode's "use Asterism's star files" path: the page downloads
+        an observation's ``.star`` files and hands them over here, and they
+        become a run of their own, exactly as if they had been photometered
+        -- same ``results/<run>/`` directory, same run chooser and zip -- but
+        without bandaid. ``files`` is ``[(name, bytes), ...]``; names go
+        through `protocol_name` like any browser-supplied name, and anything
+        that is not ``*.star`` is ignored. Returns ``(run_name, count)``.
+
+        Refused while a run is going: the drop zone and the run panel belong
+        to that run until it ends.
+        """
+        if self.phase == "running":
+            raise ProtocolError("a run is in progress; wait for it to finish")
+        stars = []
+        for name, data in files:
+            base = protocol_name(name)
+            if base.lower().endswith(".star"):
+                stars.append((base, bytes(data)))
+        if not stars:
+            raise ProtocolError("no .star files to import")
+        if len({base for base, _ in stars}) != len(stars):
+            raise ProtocolError("two star files have the same name")
+        if not self._results_cleared:
+            self._clear_results()
+            self._results_cleared = True
+        run_name = _run_dir_name(
+            folder,
+            set(self._runs)
+            | {p.name for p in Path(self.results_dir).iterdir() if p.is_dir()},
+        )
+        run_dir = Path(self.results_dir) / run_name
+        os.makedirs(run_dir)
+        for base, data in stars:
+            (run_dir / base).write_bytes(data)
+        self._runs.append(run_name)
+        self.current_run_name = run_name
+        self.current_run_dir = str(run_dir)
+        self.current_run_source = "asterism"
+        names = [base for base, _ in stars]
+        self.state.seed(names, [len(data) for _, data in stars])
+        for name in names:
+            self.state.file_uploaded(name)
+            self.state.frame_ok(name)
+        self.hidden_episodes = []
+        self.hidden_notice_dismissed = False
+        self.phase = "done"
+        self._push_runs()
+        self._changed()
+        return run_name, len(stars)
 
     def _clear_results(self):
         root = Path(self.results_dir)
@@ -1186,13 +1286,25 @@ class _BandaidLogHandler(logging.Handler):
     unexplained silence.
     """
 
-    def __init__(self, log):
+    def __init__(self, log, full=None):
         super().__init__(level=logging.WARNING)
         self.set_name(_BANDAID_HANDLER_NAME)
         self.target = log
+        # The saved session log (the view's "Save log"): every record, whole
+        # -- all lines, any traceback, repeats included -- since the panel's
+        # trimming exists only to fit 12 lines.
+        self.full = full
         self.seen = set()
 
     def emit(self, record):
+        try:
+            if self.full is not None:
+                text = record.getMessage()
+                if record.exc_info:
+                    text = f"{text}\n{logging.Formatter().formatException(record.exc_info)}"
+                self.full(f"bandaid {record.levelname} [{record.name}]: {text}")
+        except Exception:  # noqa: BLE001 - a log line must never break a frame
+            pass
         try:
             # A record with exc_info is bandaid reporting a frame it is also
             # handing back to us as a skip or error result (`skipping %s` in
@@ -1218,7 +1330,7 @@ class _BandaidLogHandler(logging.Handler):
             pass
 
 
-def _route_bandaid_warnings(log):
+def _route_bandaid_warnings(log, full=None):
     """Attach the one `_BandaidLogHandler` to the ``bandaid`` logger, or
     point an existing one at `log`.
 
@@ -1233,15 +1345,16 @@ def _route_bandaid_warnings(log):
     for handler in logger.handlers:
         if handler.get_name() == _BANDAID_HANDLER_NAME:
             handler.target = log
+            handler.full = full
             handler.seen.clear()
             return handler
-    handler = _BandaidLogHandler(log)
+    handler = _BandaidLogHandler(log, full)
     logger.addHandler(handler)
     return handler
 
 
 def make_bandaid_processor(
-    user_meta, results_dir="results", *, log=print, cnn=None, on_prep=None,
+    user_meta, results_dir="results", *, log=print, log_full=None, cnn=None, on_prep=None,
     on_result=None, on_qa=None, provenance=None, clock=time.monotonic,
     retry_hint=None,
 ):
@@ -1312,7 +1425,9 @@ def make_bandaid_processor(
     cell 2.
 
     bandaid's WARNING-level log records are forwarded to `log` as one
-    ``bandaid: ...`` line each (see `_BandaidLogHandler`). A batch prep that
+    ``bandaid: ...`` line each (see `_BandaidLogHandler`); `log_full`, when
+    given, gets every such record whole (all its lines, any traceback, and
+    repeats the panel shows once), for the saved session log. A batch prep that
     fails because every Gaia server failed (its ``__cause__`` is bandaid's
     `GaiaQueryError`) and took longer than `GAIA_SLOW_PREP_S` is not
     retried on the next frame: frames inside a cooldown of
@@ -1347,7 +1462,7 @@ def make_bandaid_processor(
     # and the per-frame path needs no installed-yet flag. The dashboard builds
     # the processor once per session, so "once per processor" is once per
     # session there; a rebuild re-targets the handler instead of adding one.
-    log_handler = _route_bandaid_warnings(log)
+    log_handler = _route_bandaid_warnings(log, log_full)
 
     if cnn is None:
         from ballet_sgemm import load_cnn

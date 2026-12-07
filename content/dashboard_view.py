@@ -15,13 +15,16 @@ have the bulk of the tests.
 """
 
 import html
+import os
+import time
 from collections import deque
 from pathlib import Path
 
 import ipywidgets as W
 from IPython.display import display
 
-from dropzone import ConsentCheckbox, DropZone, ZipDownload
+from asterism import AsterismPanel
+from dropzone import ConsentCheckbox, DropZone, LogDownload, ZipDownload
 from feedback_report import (
     ROWS_PER_CHUNK,
     build_chunk,
@@ -40,9 +43,13 @@ from photom_dashboard import (
     LazyProcessor,
     SLOWDOWN_FACTOR,
     PhotometryDashboard,
+    ProtocolError,
+    decompress_fz,
     feedback_url,
+    is_fpacked,
     make_bandaid_processor,
     running_notice,
+    unpacked_name,
     validate_metadata,
 )
 
@@ -66,6 +73,10 @@ INSTRUCTIONS = f"""
 """
 
 LOG_LINES = 12
+# The saved session log ("Save log") keeps every line, whole; this only
+# stops a runaway session from filling the kernel's memory. Past it the
+# oldest lines go, and the saved file says how many.
+FULL_LOG_MAX_LINES = 100_000
 
 # The opt-in's consent text: the body of the dialog that opens when the box
 # is ticked (`ConsentCheckbox`; the box only ticks once the tester confirms
@@ -136,6 +147,11 @@ class DashboardView:
         self.results_dir = results_dir
         self._meta = {}
         self._log = deque(maxlen=LOG_LINES)
+        # Everything logged this session, timestamped and never shortened,
+        # for "Save log": the panel above keeps only the last LOG_LINES, and
+        # bandaid's warnings there are trimmed to one line.
+        self._full_log = deque(maxlen=FULL_LOG_MAX_LINES)
+        self._full_log_dropped = 0
         # Frames counted in the collapsed cooldown line and the line as last
         # written, if it is the panel's last line (see _log_skip).
         self._cooldown_skips = 0
@@ -205,6 +221,12 @@ class DashboardView:
         self.drop_zone.on_msg(self._on_drop_zone_msg)
 
         self._build()
+        # Star files the Asterism panel downloaded (?asterism=true).
+        self.asterism.on_msg(self._on_asterism_msg)
+        # Asterism's observer code and site pre-fill the form; see
+        # `_fill_from_asterism` for how a value the user typed is kept.
+        self._asterism_filled = {}
+        self.asterism.observe(self._on_asterism_profile, names=["observer_code", "site"])
         self._validate()
         self._refresh()
 
@@ -226,7 +248,10 @@ class DashboardView:
 
         self.errors = W.HTML()
         self._build_report_form()
+        # Renders nothing unless the page was opened with ?asterism=true.
+        self.asterism = AsterismPanel()
         self.setup_panel = W.VBox([
+            self.asterism,
             W.HTML(INSTRUCTIONS),
             W.VBox([self.observer, self.elevation, self.latitude, self.longitude]),
             self.errors,
@@ -237,6 +262,8 @@ class DashboardView:
                                       layout=W.Layout(width="100%"))
         self.counts = W.HTML()
         self.log_view = W.HTML()
+        self.log_download = LogDownload()
+        self.log_download.on_msg(self._on_log_request)
         # Tab-visibility warnings (issue #9): a hidden tab slows the run
         # ~SLOWDOWN_FACTOR x. The notice shows only while a run is going; the
         # banner reports what happened while the tab was hidden and persists
@@ -263,6 +290,7 @@ class DashboardView:
             self.counts,
             self.report_status,
             self.log_view,
+            self.log_download,
         ])
 
         self.done_summary = W.HTML()
@@ -333,6 +361,77 @@ class DashboardView:
     def display(self):
         display(self.box)
         return self
+
+    # -- Asterism ------------------------------------------------------------
+
+    @property
+    def asterism_selection(self):
+        """The Asterism observations picked in the panel, newest first.
+
+        Empty outside Asterism mode (?asterism=true) and until the user signs
+        in and ticks some. Each is a dict with id, name, targets, status,
+        created_at, observatory, project, files and bytes.
+        """
+        if not self.asterism.active:
+            return []
+        return list(self.asterism.selected)
+
+    def _on_asterism_profile(self, _change=None):
+        """Copy Asterism's observer code and site into the form."""
+        site = self.asterism.site or {}
+        values = {
+            "observer": self.asterism.observer_code or "",
+            "latitude": _site_text(site.get("latitude")),
+            "longitude": _site_text(site.get("longitude")),
+            "elevation": _site_text(site.get("elevation")),
+        }
+        for key, value in values.items():
+            self._fill_from_asterism(key, value)
+
+    def _fill_from_asterism(self, key, value):
+        """Put Asterism's ``value`` in form field ``key`` unless overridden.
+
+        The user may override what Asterism says (another observer code, a
+        corrected elevation): a field is only written while it is empty or
+        still holds what Asterism last put there. Once the user types
+        something else, it stays theirs; clearing the field hands it back.
+        """
+        field = getattr(self, key)
+        current = field.value.strip()
+        last = self._asterism_filled.get(key)
+        if current and current != last:
+            return
+        self._asterism_filled[key] = value
+        if field.value != value:
+            field.value = value
+
+    def _on_asterism_msg(self, _widget, content, buffers):
+        """``starlists``: one observation's star files, to become a run.
+
+        ``{type: "starlists", folder, names: [...]}`` with one buffer per
+        name. Replies ``starlists_done`` with the run's name and how many
+        files it holds, or ``starlists_error`` with the reason, which the
+        panel shows.
+        """
+        if not isinstance(content, dict) or content.get("type") != "starlists":
+            return
+        try:
+            names = content.get("names") or []
+            if len(names) != len(buffers or []):
+                raise ProtocolError(
+                    f"{len(names)} star file names but {len(buffers or [])} buffers"
+                )
+            run, count = self.dashboard.import_starlists(
+                content.get("folder"), list(zip(names, buffers))
+            )
+            self.log(f"Imported {count} Asterism star file(s) into {run}")
+            reply = {"type": "starlists_done", "run": run, "count": count}
+        except Exception as exc:  # noqa: BLE001 - the panel shows the reason
+            reply = {"type": "starlists_error", "reason": f"{exc}"}
+        try:
+            self.asterism.send(reply)
+        except Exception:  # noqa: BLE001 - the comm is gone; nothing to tell
+            pass
 
     # -- form --------------------------------------------------------------
 
@@ -731,6 +830,7 @@ class DashboardView:
                 self._meta,
                 lambda: self.dashboard.current_run_dir,
                 log=self.log,
+                log_full=self.log_full,
                 on_qa=self._on_qa,
                 on_result=self._on_result,
                 retry_hint="drop the folder again to retry now",
@@ -743,11 +843,62 @@ class DashboardView:
         # LazyProcessor holds the latch and the built-processor cache; this
         # just wires the view's live widgets/metadata (self._meta, self.log)
         # into the factory it was constructed with.
-        return self._processor(path, name)
+        if not is_fpacked(name):
+            return self._processor(path, name)
+        # An fpacked frame (Asterism mode can download .fits.fz): bandaid
+        # reads plain FITS only, so unpack it beside the upload and hand
+        # bandaid the unpacked file under its unpacked name, so the starlist
+        # is <stem>.<tag>.star as for any other frame. FrameProcessor removes
+        # the upload; the unpacked copy is removed here.
+        plain = unpacked_name(path)
+        try:
+            decompress_fz(path, plain)
+            return self._processor(plain, unpacked_name(name))
+        finally:
+            try:
+                os.remove(plain)
+            except OSError:
+                pass
 
-    def log(self, message):
+    def log(self, message, *, full=True):
         self._log.append(str(message))
         self._paint_log()
+        if full:
+            self.log_full(message)
+
+    def log_full(self, message):
+        """Add `message` to the saved session log only, whole."""
+        if len(self._full_log) == self._full_log.maxlen:
+            self._full_log_dropped += 1
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+        self._full_log.append(f"{stamp}  {message}")
+
+    def full_log_text(self):
+        """The saved session log as text: one timestamped entry per line
+        logged, continuation lines (a traceback) indented under it."""
+        lines = [
+            "browser-photom dashboard log",
+            f"saved {time.strftime('%Y-%m-%d %H:%M:%S %z', time.localtime())}",
+            f"build {self.dashboard.provenance}",
+        ]
+        if self._full_log_dropped:
+            lines.append(f"({self._full_log_dropped} older lines dropped: "
+                         f"only the last {FULL_LOG_MAX_LINES} are kept)")
+        lines.append("")
+        for entry in self._full_log:
+            first, *rest = str(entry).split("\n")
+            lines.append(first)
+            lines.extend(f"    {line}" for line in rest)
+        return "\n".join(lines) + "\n"
+
+    def _on_log_request(self, _widget, content, _buffers):
+        if not isinstance(content, dict) or content.get("type") != "log_request":
+            return
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+        data = self.full_log_text().encode("utf-8")
+        self.log_download.send(
+            {"type": "log", "filename": f"browser-photom-log-{stamp}.txt"}, [data],
+        )
 
     def _log_skip(self, name, reason):
         # During a Gaia cooldown every remaining frame of a drop is skipped
@@ -761,13 +912,15 @@ class DashboardView:
         if not reason.startswith(GAIA_COOLDOWN_SKIP_PREFIX):
             self.log(f"[skip] {name}: {reason}")
             return
+        # The saved log has each frame's own line; only the panel collapses.
+        self.log_full(f"[skip] {name}: {reason}")
         if self._cooldown_text is not None and self._log and self._log[-1] == self._cooldown_text:
             self._log.pop()
         else:
             self._cooldown_skips = 0
         self._cooldown_skips += 1
         self._cooldown_text = self._cooldown_line(reason.rpartition(GAIA_COOLDOWN_RETRY_SEP)[2])
-        self.log(self._cooldown_text)
+        self.log(self._cooldown_text, full=False)
 
     def _cooldown_line(self, retry_in):
         n = self._cooldown_skips
@@ -828,7 +981,17 @@ class DashboardView:
             n_star = sum(1 for _ in Path(self.dashboard.current_run_dir).glob("*.star"))
             n_runs = len(self.dashboard._runs)
             run_name = _escape(self.dashboard.current_run_name or "run")
-            self.done_summary.value = (
+            if self.dashboard.current_run_source == "asterism":
+                imported_summary = (
+                    f"<h3>Imported from Asterism</h3><p>{n_star} star "
+                    f"file{'' if n_star == 1 else 's'} in &ldquo;{run_name}&rdquo;, as "
+                    "Asterism made them (not photometered here; Asterism marks "
+                    "its star files provisional). Download them below ("
+                    f"{n_runs} run{'' if n_runs == 1 else 's'} this session).</p>"
+                )
+            else:
+                imported_summary = None
+            self.done_summary.value = imported_summary or (
                 f"<h3>{headline}</h3><p>{state.processed} frame(s) photometered, "
                 f"{state.skipped} skipped. Download the starlists below "
                 f"({n_star} file{'' if n_star == 1 else 's'} in &ldquo;{run_name}&rdquo;&rsquo;s zip; "
@@ -887,6 +1050,21 @@ def _is_count(value):
 
 def _show(widget, visible):
     widget.layout.display = None if visible else "none"
+
+
+def _site_text(value):
+    """A site coordinate from Asterism as form text; "" when unknown."""
+    if value is None or isinstance(value, bool):
+        return ""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if number != number or number in (float("inf"), float("-inf")):
+        return ""
+    # Six decimals (~0.1 m in latitude), trailing zeros dropped: 44.5, 1675.
+    text = f"{number:.6f}".rstrip("0").rstrip(".")
+    return "0" if text in ("", "-0") else text
 
 
 def _escape(text):

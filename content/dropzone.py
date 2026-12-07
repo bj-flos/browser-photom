@@ -1,4 +1,4 @@
-"""The three anywidgets the dashboard is built from.
+"""The four anywidgets the dashboard is built from.
 
 All share one ESM (`dropzone.js`) and pick their renderer off the `_role`
 trait, so there is a single JS file for Node to import in `tests/js`.
@@ -62,6 +62,20 @@ class ZipDownload(anywidget.AnyWidget):
     # Completed run names, for the run-chooser -- most recent LAST, since the
     # front end defaults the selection to the last entry.
     runs = traitlets.List(traitlets.Unicode()).tag(sync=True)
+
+
+class LogDownload(anywidget.AnyWidget):
+    """"Save log": downloads the session's whole log as a text file.
+
+    The page asks (``{type: "log_request"}``) and the view answers with
+    ``{type: "log", filename}`` and the text as one buffer, which the page
+    saves. Unlike the panel above it, nothing in the file is shortened.
+    """
+
+    _esm = _ESM
+    _css = _CSS
+    _role = traitlets.Unicode("log").tag(sync=True)
+    label = traitlets.Unicode("Save log").tag(sync=True)
 
 
 class ConsentCheckbox(anywidget.AnyWidget):

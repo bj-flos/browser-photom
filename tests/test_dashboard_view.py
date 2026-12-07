@@ -223,3 +223,65 @@ def test_another_log_line_in_between_starts_a_new_counter(view):
     view.log("bandaid: something")
     view._log_skip("x.fit", COOLDOWN)
     assert list(view._log)[-3:] == [collapsed(1), "bandaid: something", collapsed(1)]
+
+
+# -- the saved session log ("Save log") ---------------------------------------
+
+
+def saved_log(view):
+    """Ask the view for its log as the page would; return (filename, text)."""
+    replies = []
+    view.log_download.send = lambda content, buffers=None: replies.append((content, buffers))
+    view.log_download._handle_custom_msg({"type": "log_request"}, [])
+    (content, buffers), = replies
+    assert content["type"] == "log"
+    return content["filename"], bytes(buffers[0]).decode("utf-8")
+
+
+def test_the_saved_log_keeps_every_line_whole(view):
+    long_line = "x" * 5000
+    for i in range(40):
+        view.log(f"line {i}")
+    view.log(long_line)
+    view.log_full("first line\nsecond line")
+    filename, text = saved_log(view)
+    assert filename.startswith("browser-photom-log-") and filename.endswith(".txt")
+    # The panel keeps 12; the file has all 40, in order, and the long one whole.
+    assert all(f"  line {i}\n" in text for i in range(40))
+    assert text.index("  line 3\n") < text.index("  line 4\n")
+    assert long_line in text
+    # A multi-line entry keeps its later lines, indented under it.
+    assert "  first line\n    second line\n" in text
+    assert f"build {view.dashboard.provenance}" in text
+    # Only the panel shows just the tail.
+    assert "line 0" not in view.log_view.value
+
+
+def test_the_saved_log_has_each_cooldown_skip_the_panel_collapses(view):
+    from photom_dashboard import GAIA_COOLDOWN_RETRY_SEP, GAIA_COOLDOWN_SKIP_PREFIX
+    for name, wait in (("a.fit", 50), ("b.fit", 49)):
+        view._log_skip(name, f"{GAIA_COOLDOWN_SKIP_PREFIX} (Gaia){GAIA_COOLDOWN_RETRY_SEP}{wait}s")
+    _name, text = saved_log(view)
+    assert "[skip] a.fit: " in text and "[skip] b.fit: " in text
+    # The panel's counted line is the panel's alone.
+    assert "frames not retried" not in text
+    assert "2 frames not retried" in view.log_view.value
+
+
+def test_the_saved_log_drops_only_the_oldest_past_its_cap(view):
+    import collections
+    view._full_log = collections.deque(maxlen=3)
+    for i in range(5):
+        view.log_full(f"entry {i}")
+    _name, text = saved_log(view)
+    assert "entry 0" not in text and "entry 1" not in text
+    assert all(f"entry {i}" in text for i in (2, 3, 4))
+    assert "2 older lines dropped" in text
+
+
+def test_other_messages_on_the_log_widget_are_ignored(view):
+    replies = []
+    view.log_download.send = lambda content, buffers=None: replies.append(content)
+    view.log_download._handle_custom_msg({"type": "something_else"}, [])
+    view.log_download._handle_custom_msg("not a dict", [])
+    assert replies == []

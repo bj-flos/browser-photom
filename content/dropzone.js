@@ -20,6 +20,13 @@ export function isFitsName(name) {
   return match !== null && match[1].length > 0;
 }
 
+/**
+ * The page event asterism.js dispatches to hand an observation's downloaded
+ * frames to the drop zone. The two widgets' modules are loaded separately,
+ * so asterism.js spells the same string out; a test pins them together.
+ */
+export const ASTERISM_FRAMES_EVENT = 'browser-photom:asterism-frames';
+
 function stripLeadingSlash(fullPath) {
   return fullPath.startsWith('/') ? fullPath.slice(1) : fullPath;
 }
@@ -1485,6 +1492,7 @@ function renderDropZone({ model, el, signal }) {
         rethrow();
       }
       setStatus(`Uploaded ${files.length} file${files.length === 1 ? '' : 's'}.${skippedSuffix}`);
+      return true;
     } catch (err) {
       const text = errorText(err);
       setStatus(`Error: ${text}`);
@@ -1509,6 +1517,7 @@ function renderDropZone({ model, el, signal }) {
         // Comm is gone; nothing left to tell it with. Reload is the only
         // recovery, and the status line above says so as well as it can.
       }
+      return false;
     } finally {
       // The slowdown ends with the run: cap any open hidden interval (it is
       // still reported on return) and drop the title and toast now. A run
@@ -1657,6 +1666,51 @@ function renderDropZone({ model, el, signal }) {
     }
   });
 
+  // Frames downloaded from Asterism (asterism.js, ?asterism=true): the panel
+  // hands over one observation's frames as a folder would arrive, and this
+  // runs them through the same upload loop. `respond` gets {ok, message}
+  // once the run ends (or is refused). Names may end in .fz; the kernel
+  // decompresses those before bandaid sees them.
+  window.addEventListener(ASTERISM_FRAMES_EVENT, async (ev) => {
+    if (!ev.detail) return;
+    // Synchronous, before any await: the sender checks it right after
+    // dispatching to tell "no drop zone on the page" from "refused".
+    ev.detail.claimed = true;
+    const { folder, files, respond } = ev.detail;
+    const reply = typeof respond === 'function' ? respond : () => {};
+    if (uploading) {
+      reply({ ok: false, message: 'A run is already going.' });
+      return;
+    }
+    if (!isArmed()) {
+      reply({ ok: false, message: 'Enter the observer code and site elevation first.' });
+      setStatus('Enter the observer code and site elevation first.');
+      return;
+    }
+    const found = (files || [])
+      .map((file) => ({ path: `${folder}/${file.name}`, file }))
+      .filter((f) => f.file.size > 0)
+      .sort(byPath);
+    if (found.length === 0) {
+      reply({ ok: false, message: `No frames to process in ${folder}.` });
+      return;
+    }
+    uploading = true;
+    paint();
+    try {
+      if (!(await confirmRun())) {
+        setStatus('Run not started.');
+        reply({ ok: false, message: 'Run not started.' });
+        return;
+      }
+      const ok = await startUpload(found, (files || []).length - found.length);
+      reply({ ok, message: ok ? '' : statusEl.textContent });
+    } finally {
+      uploading = false;
+      paint();
+    }
+  }, { signal: ac.signal });
+
   model.on('change:armed', paint);
   model.on('change:hint', paint);
 
@@ -1689,6 +1743,84 @@ export function pickRun(runs, previous, userPicked) {
  * Zip-download widget: a single button that asks the kernel to bundle up
  * results and streams the zip bytes back as a comm buffer.
  */
+/**
+ * Save one comm buffer as a browser download called `filename`.
+ *
+ * The comm transport can hand buffers back as a DataView rather than a
+ * Uint8Array/ArrayBuffer; Blob needs an actual typed array/buffer, so it is
+ * normalised first.
+ */
+export function bufferBytes(raw) {
+  return raw && raw.buffer
+    ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+    : raw;
+}
+
+function saveBuffer(raw, filename, type) {
+  const blob = new Blob([bufferBytes(raw)], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Revoking synchronously can cancel a download that has not committed
+  // to the blob yet; the object URL is cheap to hold for a moment.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/**
+ * "Save log" (LogDownload in dropzone.py): asks the kernel for the session's
+ * whole log and saves it as a text file. The log panel above shows only the
+ * last lines, shortened; this file has all of them, whole.
+ */
+function renderLog({ model, el }) {
+  el.innerHTML = '';
+  const row = document.createElement('div');
+  row.className = 'bp-log-row';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'bp-btn secondary';
+  const note = document.createElement('span');
+  note.className = 'bp-log-note';
+  note.textContent = 'Every line of this session, nothing shortened, as a text file.';
+  row.appendChild(button);
+  row.appendChild(note);
+  el.appendChild(row);
+
+  function paint() {
+    button.textContent = model.get('label');
+    button.disabled = false;
+  }
+  paint();
+
+  function onMessage(msg, buffers) {
+    if (!msg || msg.type !== 'log') return;
+    saveBuffer(buffers && buffers[0], msg.filename, 'text/plain;charset=utf-8');
+    paint();
+  }
+  model.on('msg:custom', onMessage);
+  model.on('change:label', paint);
+
+  button.addEventListener('click', () => {
+    button.disabled = true;
+    button.textContent = 'Preparing…';
+    try {
+      model.send({ type: 'log_request' });
+    } catch (err) {
+      paint();
+    }
+    // A kernel that never answers must not leave the button stuck.
+    setTimeout(paint, 10_000);
+  });
+
+  return () => {
+    model.off('msg:custom', onMessage);
+    model.off('change:label', paint);
+  };
+}
+
 function renderZip({ model, el }) {
   el.innerHTML = '';
 
@@ -1755,24 +1887,7 @@ function renderZip({ model, el }) {
   function onCustomMessage(msg, buffers) {
     if (!msg) return;
     if (msg.type === 'zip') {
-      const raw = buffers && buffers[0];
-      // The comm transport can hand buffers back as a DataView rather than
-      // a Uint8Array/ArrayBuffer; Blob needs an actual typed array/buffer,
-      // so normalise before constructing it.
-      const bytes = raw && raw.buffer
-        ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
-        : raw;
-      const blob = new Blob([bytes], { type: 'application/zip' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = msg.filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      // Revoking synchronously can cancel a download that has not committed
-      // to the blob yet; the object URL is cheap to hold for a moment.
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      saveBuffer(buffers && buffers[0], msg.filename, 'application/zip');
       statusEl.textContent = '';
       paint();
       return;
@@ -1928,6 +2043,7 @@ function renderConsent({ model, el }) {
 function render({ model, el, signal }) {
   const role = model.get('_role');
   if (role === 'zip') return renderZip({ model, el });
+  if (role === 'log') return renderLog({ model, el });
   if (role === 'consent') return renderConsent({ model, el });
   return renderDropZone({ model, el, signal });
 }

@@ -516,3 +516,23 @@ def test_reset_clears_the_cooldown(build, fake):
     proc("c.fit", "c.fit")
     assert fake.prep_calls == ["a.fit", "b.fit", "c.fit"]
     assert lines[-1] == cooldown_line(GAIA_RETRY_FIRST_S)
+
+
+def test_the_full_log_gets_every_warning_whole(fake, tmp_path):
+    lines, full = [], []
+    make_bandaid_processor(
+        {}, tmp_path, log=lines.append, log_full=full.append, cnn=object(),
+        provenance="tag", clock=Clock(),
+    )
+    logger = logging.getLogger("bandaid.photometry")
+    message = "first line\n" + "y" * 500
+    logger.warning(message)
+    logger.warning(message)  # the panel shows a repeat once; the full log twice
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        logger.warning("skipping %s", "f.fit", exc_info=True)
+    assert len(lines) == 1 and lines[0].endswith("…")
+    assert full[:2] == [f"bandaid WARNING [bandaid.photometry]: {message}"] * 2
+    assert "skipping f.fit" in full[2] and "ValueError: boom" in full[2]
+    assert "Traceback" in full[2]

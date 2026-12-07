@@ -3,7 +3,14 @@
 <head>
   <meta charset="utf-8">
   <title>Photometry dashboard</title>
-  <meta http-equiv="refresh" content="0; url=voici/render/photometry_dashboard.html">
+  <!-- Carry the query string over (?asterism=true turns on Asterism mode);
+       the meta refresh is the fallback without JavaScript, and drops it. -->
+  <script>
+    location.replace('voici/render/photometry_dashboard.html' + location.search + location.hash);
+  </script>
+  <noscript>
+    <meta http-equiv="refresh" content="0; url=voici/render/photometry_dashboard.html">
+  </noscript>
   <link rel="canonical" href="voici/render/photometry_dashboard.html">
 </head>
 <body>

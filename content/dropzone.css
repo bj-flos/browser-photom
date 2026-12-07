@@ -271,3 +271,17 @@
   border-top: 1px solid var(--jp-border-color2, #ddd);
   gap: 0.4em;
 }
+
+/* "Save log" under the run log (LogDownload, renderLog in dropzone.js). */
+.bp-log-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  margin: 0.4em 0 0;
+  flex-wrap: wrap;
+}
+
+.bp-log-note {
+  font-size: 0.85em;
+  color: var(--jp-ui-font-color2, #666);
+}

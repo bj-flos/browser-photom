@@ -40,6 +40,79 @@ Voici's own index page also lists the developer notebooks (`demo.ipynb`,
 `watch_photometry.ipynb`, ...), which isn't what a non-Jupyter user should be
 looking at.
 
+## Asterism mode (`?asterism=true`)
+
+Opening the dashboard with `?asterism=true` (for example
+`https://mwcraig.github.io/browser-photom/?asterism=true`; the landing page
+passes the query string on) adds a **Use Asterism** button above the form.
+Without a click the page is the ordinary Seestar photometry page. The button
+opens the **Asterism** panel in its place; **Close** folds it away again
+without signing out or dropping the picked observations. In the panel:
+
+1. **Server**: the Asterism instance, by default the production one at
+   `https://scheduler.first-light-systems.com`. Any other instance can be
+   typed in; it must be `https://`, except a server on this machine
+   (`http://localhost:…`). The last server used is remembered in the browser.
+2. **Sign in** with the account's **email and password**, or with an Asterism
+   **API key**, pasted as Asterism shows it when the key is made
+   (`nska_…:nsk_live_…`; Profile → API Keys). A read-only key is enough.
+3. Pick one or more of **your observations**, listed newest first (the ones
+   you created; "Show older observations" pages back). **Refresh** re-fetches
+   the list (to pick up observations submitted since sign-in) without signing
+   out. Two filters narrow what the list shows: a **Created** date range
+   (default the last 7 days) and a checkbox per **observatory** (all ticked, so
+   all show). The filters only change what is displayed, not what has loaded;
+   the selection count notes any picks a filter is currently hiding. The
+   picked observations must all come from **one observatory**: a selection that
+   spans two sites (or includes an observation with no observatory) is refused
+   with an error naming them, since one run uses one site.
+4. **Next: check what they contain** asks Asterism how many images and star
+   files each picked observation has, and offers two ways on:
+   - **Use Asterism's star files**: the `.star` files Asterism already made
+     (on the observatory PC, with bandaid; marked provisional) are downloaded
+     as one ZIP per observation and become a finished run each, ready to
+     download below. No photometry runs in the browser. Offered only when
+     every picked observation has star files.
+   - **Download the images and make the star files here**: each observation's
+     frames are downloaded as Asterism's ZIP, unpacked in the page, and run
+     through bandaid exactly like a dropped folder, one observation (one run)
+     at a time. The images stay in the page's memory and are never saved to
+     your computer; what you download afterwards is the star files. Fpacked frames (`.fits.fz`) are decompressed in the kernel
+     first. Offered only when every observation has images and fits within
+     the server's ZIP limits (500 files, 20 GiB by default). Keep the tab
+     visible, as for any run.
+
+**Observer code and site.** The signed-in user's AAVSO observer code (the
+Asterism profile's `aavso_observer_code`) and the picked observatory's
+latitude, longitude and elevation are filled into the form below. Any of them
+can be changed there: a value you type is kept even if Asterism fills the
+form again (another pick, signing in again); empty the field to hand it back
+to Asterism. Without an observer code in the profile, type it into the form.
+
+The password, key and session tokens stay in the page: they are sent only to
+the chosen server, never stored, and never passed to the Python kernel or
+included in tester reports. The kernel gets the server, who signed in, their
+observer code, the site, the picked observations
+(`DashboardView.asterism_selection`) and the downloaded files.
+
+The Asterism server must allow requests from the dashboard's address: its
+`CORS_ORIGIN` setting has to include `https://mwcraig.github.io` (and
+`http://localhost:8010` for local builds). Until it does, sign-in fails with
+"Could not get an answer from …".
+
+To test a local build against production without changing its `CORS_ORIGIN`,
+serve the build with the local test server instead of `serve-dash`:
+
+```
+pixi run -e dash build-dash
+pixi run node --use-system-ca scripts/asterism_dev_proxy.mjs
+```
+
+and open `http://localhost:8020/?asterism=true`. It serves `dist-dash/` and
+forwards `/api/v1/*` to production (`--upstream` picks another instance), so
+the page and the API share one origin. The panel notices it and fills in
+`http://localhost:8020` as the server.
+
 ## The form
 
 The form needs an AAVSO **observer code** and the site's **elevation** in
@@ -56,6 +129,18 @@ dropped in one browser session, so the download button always bundles
 everything so far, but it's cleared automatically on the very first drop
 after a fresh page load, so a new session never inherits a previous one's
 leftovers.
+
+## The run log and "Save log"
+
+The log under the progress bar shows only the last 12 lines, and trims each
+bandaid warning to one line of at most 200 characters (and a warning that
+repeats on every frame to its first time). **Save log**, under it, downloads
+the whole session as a text file, nothing shortened: every line with its
+time, every bandaid warning in full with any traceback and every repeat, and
+every skipped frame with its complete reason (the panel folds a Gaia
+cooldown's skips into one counted line; the file lists each frame). The file
+names the build it came from. It is made in the browser and goes only to your
+downloads; the last 100,000 lines are kept.
 
 ## Keep the tab visible
 

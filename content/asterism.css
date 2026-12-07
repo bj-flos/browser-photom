@@ -1,0 +1,224 @@
+/* The Asterism panel (asterism.js): with ?asterism=true, a "Use Asterism"
+   button that opens the panel.
+   Buttons reuse .bp-btn from dropzone.css, which is injected document-wide. */
+
+.bp-asterism {
+  max-width: 90em;
+  margin: 0 0 1em;
+  padding: 0.8em 1em;
+  border: 1px solid var(--jp-border-color2, #ddd);
+  border-radius: 6px;
+  background: var(--jp-layout-color1, #fff);
+  color: var(--jp-ui-font-color1, #333);
+}
+
+.bp-asterism-launch {
+  margin: 0 0 1em;
+}
+
+.bp-asterism-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6em;
+  margin: 0 0 0.6em;
+}
+
+.bp-asterism h3 {
+  margin: 0;
+}
+
+.bp-asterism-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  margin: 0.3em 0;
+}
+
+.bp-asterism-row label {
+  width: 7em;
+  flex: none;
+}
+
+.bp-asterism-row input {
+  width: 26em;
+  max-width: 100%;
+  padding: 0.25em 0.4em;
+}
+
+.bp-asterism-mode {
+  border: none;
+  margin: 0.4em 0;
+  padding: 0;
+  display: flex;
+  gap: 1.2em;
+  align-items: center;
+}
+
+.bp-asterism-mode legend {
+  float: left;
+  width: 7em;
+  padding: 0;
+}
+
+.bp-asterism-note {
+  margin: 0.3em 0;
+  font-size: 0.9em;
+  color: var(--jp-ui-font-color2, #666);
+}
+
+.bp-asterism-actions,
+.bp-asterism-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  margin: 0.5em 0;
+  flex-wrap: wrap;
+}
+
+.bp-asterism-who {
+  margin: 0;
+  flex: 1;
+}
+
+/* The list filters: refresh, the Created date range, and a checkbox per
+   observatory. */
+.bp-asterism-filters {
+  gap: 0.8em;
+}
+
+.bp-asterism-daterange {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  font-size: 0.9em;
+  color: var(--jp-ui-font-color2, #666);
+}
+
+.bp-asterism-daterange input {
+  padding: 0.2em 0.35em;
+}
+
+.bp-asterism-obsset {
+  border: 1px solid var(--jp-border-color2, #ddd);
+  border-radius: 4px;
+  margin: 0.4em 0;
+  padding: 0.3em 0.6em 0.5em;
+}
+
+.bp-asterism-obsset legend {
+  font-weight: 600;
+  padding: 0 0.3em;
+}
+
+.bp-asterism-obs-actions {
+  display: flex;
+  gap: 0.5em;
+  margin: 0.2em 0 0.4em;
+}
+
+.bp-asterism-obs-btn {
+  padding: 0.1em 0.6em;
+  font-size: 0.85em;
+}
+
+.bp-asterism-obs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35em 1.2em;
+}
+
+.bp-asterism-obs-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  font-size: 0.9em;
+  white-space: nowrap;
+}
+
+.bp-asterism-count {
+  font-size: 0.9em;
+  color: var(--jp-ui-font-color2, #666);
+}
+
+.bp-asterism-status {
+  margin: 0.4em 0 0;
+  min-height: 1.2em;
+}
+
+.bp-asterism-status.error {
+  color: var(--jp-error-color1, #c62828);
+}
+
+.bp-asterism-scroll {
+  max-height: 24em;
+  overflow: auto;
+  border: 1px solid var(--jp-border-color2, #ddd);
+  border-radius: 4px;
+}
+
+.bp-asterism-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9em;
+}
+
+.bp-asterism-table th,
+.bp-asterism-table td {
+  padding: 0.3em 0.6em;
+  text-align: left;
+  border-bottom: 1px solid var(--jp-border-color3, #eee);
+}
+
+/* One line per row: names and observatories wrapped mid-word and made the
+   rows hard to scan. Only the target list may wrap; the box scrolls
+   sideways when the panel is narrower than the table. */
+.bp-asterism-table th,
+.bp-asterism-table td {
+  white-space: nowrap;
+}
+
+.bp-asterism-table td.bp-asterism-targets {
+  white-space: normal;
+  min-width: 10em;
+}
+
+.bp-asterism-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--jp-layout-color2, #f5f5f5);
+}
+
+/* The two ways on (Asterism's star files, or images photometered here):
+   each choice on its own line, with its reason under it. */
+.bp-asterism-way {
+  border: none;
+  margin: 0.6em 0;
+  padding: 0;
+}
+
+.bp-asterism-way legend {
+  font-weight: 600;
+  padding: 0;
+  margin-bottom: 0.3em;
+}
+
+.bp-asterism-way label {
+  display: block;
+  margin: 0.4em 0 0;
+}
+
+.bp-asterism-way .bp-asterism-note {
+  display: block;
+  margin: 0.1em 0 0 1.6em;
+}
+
+.bp-asterism-way .bp-asterism-note:empty {
+  display: none;
+}
+
+/* The Abort button, shown only while a download runs. */
+.bp-asterism-abort {
+  border-color: var(--jp-error-color1, #c62828);
+  color: var(--jp-error-color1, #c62828);
+}

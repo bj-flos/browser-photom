@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  bufferBytes,
   isFitsName,
   collectEntries,
   sliceChunks,
@@ -817,4 +818,13 @@ test('every cancel the loop sends goes through cancelMessage', () => {
   // run.failure is meant to record).
   assert.ok(src.includes("cancelMessage(err && err.fromKernel ? 'error' : 'upload', text)"));
   assert.ok(src.includes("{ fromKernel: true }"));
+});
+
+test('bufferBytes turns a DataView into the bytes it views, and passes others through', () => {
+  const backing = new Uint8Array([9, 1, 2, 3, 9]);
+  const view = new DataView(backing.buffer, 1, 3);
+  assert.deepEqual([...bufferBytes(view)], [1, 2, 3]);
+  const plain = new ArrayBuffer(2);
+  assert.equal(bufferBytes(plain), plain);
+  assert.equal(bufferBytes(undefined), undefined);
 });
