@@ -15,6 +15,11 @@ script creates it the same way (the same jupyterlite-xeus function, from
 environment.yml), moves those packages into place, and rewrites the file
 lists in ``conda-meta`` that empack packs each package from.
 
+It also points micromamba's TLS at the Windows trust store (see
+``use_windows_trust_store``), so the build works on a machine whose TLS is
+intercepted, the same reason ``scripts/asterism_dev_proxy.mjs`` runs node
+with ``--use-system-ca``.
+
 Usage::
 
     python scripts/build_kernel_env.py environment.yml kernel-env
@@ -25,6 +30,7 @@ The environment is created in ``<root>/envs/<name>``, ``<name>`` being the
 
 import argparse
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -86,6 +92,45 @@ def fix_layout(prefix):
     return rewritten
 
 
+def use_windows_trust_store(root):
+    """
+    Point micromamba's TLS at the Windows trust store; return the bundle path.
+
+    micromamba ships its own CA set and does not read the Windows certificate
+    store, so on a machine whose TLS is intercepted (a filtering proxy or
+    anti-virus, whose root lives only in the Windows store) it cannot fetch
+    repodata from prefix.dev and dies with "SSL peer certificate ... was not
+    OK". Export the Windows ROOT and CA stores to a PEM and hand it to
+    micromamba through the ``SSL_CERT_FILE`` / ``*_CA_BUNDLE`` / ``*_SSL_VERIFY``
+    variables its libcurl and the conda tooling read. Verification stays on,
+    now against the OS trust, as node's ``--use-system-ca`` does for the dev
+    proxy. A variable already set in the environment is left alone, so an
+    explicit override wins. No-op (returns None) off Windows or when the store
+    cannot be read.
+    """
+    if sys.platform != "win32":
+        return None
+    import ssl  # Windows-only API; imported here so the module loads anywhere.
+
+    pems = []
+    for store in ("ROOT", "CA"):
+        try:
+            for cert, encoding, _trust in ssl.enum_certificates(store):
+                if encoding == "x509_asn":
+                    pems.append(ssl.DER_cert_to_PEM_cert(cert))
+        except (OSError, ValueError):
+            continue
+    if not pems:
+        return None
+    root.mkdir(parents=True, exist_ok=True)
+    bundle = root / "windows-ca-bundle.pem"
+    bundle.write_text("".join(pems), encoding="ascii")
+    for name in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+                 "MAMBA_SSL_VERIFY", "CONDA_SSL_VERIFY"):
+        os.environ.setdefault(name, str(bundle))
+    return bundle
+
+
 def main(argv=None):
     """Create the environment from the file, then fix its layout."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -99,6 +144,10 @@ def main(argv=None):
     prefix = root / "envs" / content["name"]
     if prefix.exists():
         shutil.rmtree(prefix)
+
+    bundle = use_windows_trust_store(root)
+    if bundle:
+        print(f"TLS: using the Windows trust store ({bundle})")
 
     create_conda_env_from_env_file(root, content, env_file.parent)
     count = fix_layout(prefix)
