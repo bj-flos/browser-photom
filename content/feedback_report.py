@@ -112,6 +112,7 @@ QA_COLUMNS = (
     "plane_dx_slope_y",
     "plane_dy_slope_x",
     "plane_dy_slope_y",
+    "n_core_replaced",
 )
 
 # Which schema `$defs` each typed column follows. Everything not listed here
@@ -120,7 +121,7 @@ QA_COLUMNS = (
 _COUNT_COLUMNS = frozenset((
     "n_detected", "n_good_stars", "n_snr20", "n_centroid_drift",
     "n_drift_rejected", "n_forced_measured", "n_edge_dropped", "n_cnn_class",
-    "plane_n_used", "plane_n_clipped",
+    "plane_n_used", "plane_n_clipped", "n_core_replaced",
 ))
 _SPECIAL_COLUMNS = frozenset((
     "file", "status", "wcs_solved", "dropped_filters", "plane_fallback",

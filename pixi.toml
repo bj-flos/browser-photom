@@ -13,47 +13,33 @@ version = "0.1.0"
 # scripts/fetch_src.py rather than a `test -d ... ||` one-liner because pixi's
 # task shell has no `test` on Windows.
 fetch-astrowidgets = "python scripts/fetch_src.py https://github.com/astropy/astrowidgets astrowidgets-src"
-# Full clone (not shallow) so hatch-vcs sees tags. Pinned (detached HEAD) to the
-# bandaid commit the dashboard was validated against, so a redeploy cannot
-# silently pick up whatever bandaid main is at build time. 9baaf7c is the
-# merge of bandaid PR #186 (after PR #157): bandaid now requires photutils
-# >= 3.1.1. photutils 3.1 brought the compiled sigma-clipped `ApertureStats`
-# bandaid #103 / PR #156 wanted (bandaid expected ~26 % less time per frame
-# against photutils main; browser-photom PR #31 measured ~23 % against the
-# 3.1.1 release natively, 101.5 s versus 78.1 s; output different only at
-# the last bit); 3.1.1 is the first photutils on
-# emscripten-forge, so it is the floor the browser build can meet. This is
-# the first pin since 98183ca whose photometry is expected to change.
-# emscripten-forge carries photutils 3.1.1 only on its renamed channel,
-# which is why environment.yml moved channels with this bump. PR #180 makes
-# `prepare_batch` check, before the Gaia query, that the prep frame's
-# metadata can fill every StarList output key; it takes
-# `user_specific_metadata` for that and raises `FrameMetadataError` (a
-# `FrameError`, not a `BatchPrepError`) naming the missing keys. The
-# Seestar50 profile no longer maps `site_elev` or `observer` (real Seestar
-# frames never have them), so `make_bandaid_processor` now hands the form's
-# metadata to prep as well as to every frame; without it every frame would
-# fail on those two keys. It also reports a prep `FrameMetadataError` as a
-# batch prep failure (retried on the next frame) instead of letting it
-# propagate. `photometry.py` changes only by that check and
-# `writers.py` has no diff. The per-frame API the dashboard uses is
-# unchanged since d6ba44a (PR #159): `process_frame(file, prep, *,
-# user_specific_metadata, label, fail_fast)` returns a `FrameResult`
-# (outcome, per-filter tables, error, QA record) and `qa_record_skipped`
-# rebuilds the record when the writer raises; `make_bandaid_processor` is
-# written against those, not `process_one_image`.
-# Previous pins: e29ed5c (PR #177, closes #176) let `prepare_batch` walk a
-# frame list to the first frame with an FWHM, passing over
-# `TooFewStarsError` and `PSFFitError`; in the browser the processor does
-# that walk itself, one dropped frame per attempt. 66b4e03 (PR #175, closes
-# #174) added `PSFFitError` for fits wider than `fwhm_cutout_half` (the
-# per-frame MemoryError rows of browser-photom #20). 98183ca brought the
-# Gaia DR3 query's fallbacks (VizieR CDS, IDIA, CfA, then GAVO TAP; PRs
-# #170-#172) and the per-channel Seestar50 egain (PR #173).
-# Move the pin deliberately, together with the call in
-# `make_bandaid_processor` (the one place this repo calls bandaid; the watch
-# notebook goes through it too).
-fetch-bandaid = "python scripts/fetch_src.py https://github.com/mwcraig/bandaid bandaid-src --rev 9baaf7c"
+# Full clone (not shallow) so hatch-vcs sees tags. Pinned (detached HEAD) to a
+# bandaid commit, not a branch name, so a redeploy cannot silently pick up
+# whatever a branch tip is at build time. d79b21b is the tip of the
+# bj-flos/bandaid `asterism_deploy` branch (note the fork): the asterism deploy
+# bandaid state plus the bundled "Camera Sky Simulator for ALPACA" instrument
+# profile (AlpacaSkySim). It is a clean descendant of the previous pin 9baaf7c,
+# 79 commits ahead. Re-pin to a new asterism_deploy tip SHA (not the branch
+# name) when that branch advances.
+# NOT YET re-validated across this jump: the dashboard's one bandaid call site
+# (`make_bandaid_processor`) and the `tests/test_bandaid_api.py` AST guard were
+# last validated against 9baaf7c. Run `pixi run test` and a dash build before
+# trusting this pin, and move it deliberately together with that call site (the
+# only place this repo calls bandaid; the watch notebook goes through it too).
+# Previous pins: 9baaf7c (bandaid PR #186, after PR #157) required photutils
+# >= 3.1.1 -- the first photutils on emscripten-forge's renamed channel, which
+# is why environment.yml moved channels with that bump; PR #180 made
+# `prepare_batch` validate the prep frame's metadata before the Gaia query, so
+# `make_bandaid_processor` hands the form metadata to prep as well as to every
+# frame (the Seestar50 profile maps neither `site_elev` nor `observer`). The
+# per-frame API that call site is written against -- `process_frame(file, prep,
+# *, user_specific_metadata, label, fail_fast)` returning a `FrameResult`, with
+# `qa_record_skipped` -- held from d6ba44a (PR #159) through 9baaf7c; confirm it
+# still holds at d79b21b. e29ed5c (PR #177) let `prepare_batch` walk to the
+# first frame with an FWHM. 66b4e03 (PR #175) added `PSFFitError`. 98183ca
+# brought the Gaia DR3 query fallbacks (PRs #170-#172) and the per-channel
+# Seestar50 egain (PR #173).
+fetch-bandaid = "python scripts/fetch_src.py https://github.com/bj-flos/bandaid bandaid-src --rev d79b21b"
 # Pinned to the commit bandaid's pyproject pins (detached HEAD)
 fetch-eloy = "python scripts/fetch_src.py https://github.com/mwcraig/eloy eloy-src --rev a056c91a945772e0520a89695f8fcd16fda36870"
 fetch-starlist-schema = "python scripts/fetch_src.py https://github.com/mwcraig/aavso-starlist-schema aavso-starlist-schema-src"
