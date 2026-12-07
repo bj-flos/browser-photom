@@ -1244,6 +1244,11 @@ function renderDropZone({ model, el, signal }) {
   // upload already streaming to the single-threaded kernel.
   let uploading = false;
 
+  // While an Asterism download is in the zone, this replaces the Python
+  // `hint` ("Drag a folder of images here"), so the zone shows that it is
+  // holding and running downloaded frames rather than waiting for a drag.
+  let handoffHint = '';
+
   const errorLatch = makeErrorLatch();
 
   function isArmed() {
@@ -1251,7 +1256,7 @@ function renderDropZone({ model, el, signal }) {
   }
 
   function paint() {
-    hintEl.textContent = model.get('hint');
+    hintEl.textContent = handoffHint || model.get('hint');
     // `armed` (the model trait) and `busy` (uploading) are split out rather
     // than collapsed straight to isArmed(), because the drop zone has three
     // distinct looks, not two: disarmed, armed-idle, and armed-but-uploading
@@ -1696,6 +1701,8 @@ function renderDropZone({ model, el, signal }) {
       return;
     }
     uploading = true;
+    handoffHint = `${found.length} image${found.length === 1 ? '' : 's'} downloaded from Asterism`
+      + `${folder ? ` (${folder})` : ''} — ready to process.`;
     paint();
     try {
       if (!(await confirmRun())) {
@@ -1707,6 +1714,7 @@ function renderDropZone({ model, el, signal }) {
       reply({ ok, message: ok ? '' : statusEl.textContent });
     } finally {
       uploading = false;
+      handoffHint = '';
       paint();
     }
   }, { signal: ac.signal });
