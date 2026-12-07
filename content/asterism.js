@@ -1525,7 +1525,7 @@ function render({ model, el: root }) {
         imported += reply.count;
       } catch (err) {
         if (isAbort(err)) throw err;
-        failed.push(row);
+        failed.push({ ...row, error: err });
       }
     }
     if (failed.length === 0) {
@@ -1562,7 +1562,7 @@ function render({ model, el: root }) {
         if (!result.ok) throw new Error(result.message || `The run for ${obs.name} did not finish.`);
       } catch (err) {
         if (isAbort(err)) throw err;
-        failed.push(row);
+        failed.push({ ...row, error: err });
       }
     }
     if (failed.length === 0) {
@@ -1606,8 +1606,14 @@ function render({ model, el: root }) {
       lastFailed = failed;
       retry.hidden = false;
       const done = rows.length - failed.length;
-      say(`${done} of ${rows.length} finished. ${failed.length} could not be downloaded after 3 attempts: `
-        + `${failed.map((r) => r.obs.name).join(', ')}. Click “Retry failed” to try them again.`, true);
+      const reasons = failed.map((r) => {
+        const why = r.error instanceof AsterismError
+          ? describeFailure(r.error, client.origin, pageOrigin)
+          : String((r.error && r.error.message) || r.error);
+        return `${r.obs.name} — ${why}`;
+      }).join('; ');
+      say(`${done} of ${rows.length} finished. ${failed.length} failed: ${reasons}. `
+        + 'Click “Retry failed” to try again.', true);
     }
   }
 
