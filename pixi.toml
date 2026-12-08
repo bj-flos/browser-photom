@@ -15,12 +15,13 @@ version = "0.1.0"
 fetch-astrowidgets = "python scripts/fetch_src.py https://github.com/astropy/astrowidgets astrowidgets-src"
 # Full clone (not shallow) so hatch-vcs sees tags. Pinned (detached HEAD) to a
 # bandaid commit, not a branch name, so a redeploy cannot silently pick up
-# whatever a branch tip is at build time. d79b21b is the tip of the
+# whatever a branch tip is at build time. 827aaef is the tip of the
 # bj-flos/bandaid `asterism_deploy` branch (note the fork): the asterism deploy
 # bandaid state plus the bundled "Camera Sky Simulator for ALPACA" instrument
-# profile (AlpacaSkySim). It is a clean descendant of the previous pin 9baaf7c,
-# 79 commits ahead. Re-pin to a new asterism_deploy tip SHA (not the branch
-# name) when that branch advances.
+# profile, now named SkySimulatorForASCOMAlpaca. It is a clean descendant of the
+# previous pin d79b21b, 1 commit ahead (that rename, which also reconciled the
+# profile's values to the Asterism plugin's). Re-pin to a new asterism_deploy
+# tip SHA (not the branch name) when that branch advances.
 # NOT YET re-validated across this jump: the dashboard's one bandaid call site
 # (`make_bandaid_processor`) and the `tests/test_bandaid_api.py` AST guard were
 # last validated against 9baaf7c. Run `pixi run test` and a dash build before
@@ -39,7 +40,7 @@ fetch-astrowidgets = "python scripts/fetch_src.py https://github.com/astropy/ast
 # first frame with an FWHM. 66b4e03 (PR #175) added `PSFFitError`. 98183ca
 # brought the Gaia DR3 query fallbacks (PRs #170-#172) and the per-channel
 # Seestar50 egain (PR #173).
-fetch-bandaid = "python scripts/fetch_src.py https://github.com/bj-flos/bandaid bandaid-src --rev d79b21b"
+fetch-bandaid = "python scripts/fetch_src.py https://github.com/bj-flos/bandaid bandaid-src --rev 827aaef"
 # Pinned to the commit bandaid's pyproject pins (detached HEAD)
 fetch-eloy = "python scripts/fetch_src.py https://github.com/mwcraig/eloy eloy-src --rev a056c91a945772e0520a89695f8fcd16fda36870"
 fetch-starlist-schema = "python scripts/fetch_src.py https://github.com/mwcraig/aavso-starlist-schema aavso-starlist-schema-src"
